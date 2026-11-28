@@ -11,3 +11,12 @@ __pycache__
 .DS_Store
 .env
 dependency-reduced-pom.xml
+
+CLAUDE.md
+AGENTS.md
+GEMINI.md
+.agent/
+.agents/
+.claude/
+.gemini/
+*.md.bak-*
