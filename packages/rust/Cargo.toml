@@ -5,7 +5,6 @@ edition = "2021"
 description = "Official Rust SDK for Kora licensing"
 license = "MIT"
 repository = "https://github.com/zerodev-ca/Kora-SDKs"
-readme = "README.md"
 
 [lib]
 name = "kora"

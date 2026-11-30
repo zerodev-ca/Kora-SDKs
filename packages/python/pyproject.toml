@@ -6,7 +6,6 @@ build-backend = "setuptools.build_meta"
 name = "zerodev-kora"
 version = "3.2.0"
 description = "Official Python SDK for Kora licensing"
-readme = "README.md"
 requires-python = ">=3.8"
 dependencies = [
     "cryptography>=41.0.0",

@@ -10,13 +10,8 @@
     <Authors>Zero Development</Authors>
     <Description>Official .NET SDK for Kora licensing</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <PackageReadmeFile>README.md</PackageReadmeFile>
     <RepositoryUrl>https://github.com/zerodev-ca/Kora-SDKs</RepositoryUrl>
   </PropertyGroup>
-
-  <ItemGroup>
-    <None Include="../README.md" Pack="true" PackagePath="/" />
-  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.4.0" />
