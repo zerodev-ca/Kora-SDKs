@@ -20,28 +20,113 @@ export interface Product {
     updated_at: string;
 }
 
+export type FieldValue = string | number | boolean | string[] | null;
+
 export interface Customer {
     id: number;
     name: string;
     email: string | null;
     discord_id: string | null;
+    fields: Record<string, FieldValue>;
     blocked: boolean;
     notes: string;
+    license_count: number;
+    last_validated_at: string | null;
     created_at: string;
     updated_at: string;
 }
 
+export interface CustomerField {
+    key: string;
+    label: string;
+    type: "string" | "text" | "number" | "select" | "boolean" | "date" | "link" | "email" | "phone" | "country" | "tags";
+    options: string[];
+    required: boolean;
+    column: boolean;
+}
+
+export interface CustomerFields {
+    name_format: "full" | "username";
+    notes: boolean;
+    total: number;
+    fields: CustomerField[];
+}
+
+export interface Status {
+    value: string;
+    label: string;
+    valid: boolean;
+    message: string;
+}
+
 export interface Addon {
     id: number;
+    product_id: number;
     name: string;
     price: number;
     currency: string;
+    created_at: string;
 }
 
 export interface Policy {
     id: number;
+    product_id: number;
+    product_name: string | null;
     name: string;
     type: "subscription" | "perpetual";
+    max_machines: number;
+    duration: number;
+    duration_unit: Product["duration_unit"];
+    addons: number[];
+    licenses: number;
+    created_at: string;
+}
+
+export interface Rule {
+    id: number;
+    type: "ip" | "device" | "country";
+    mode: "block" | "exclude";
+    value: string;
+    product_id: number | null;
+    product_name: string | null;
+    note: string;
+    hits: number;
+    created_at: string;
+}
+
+export interface ValidationLog {
+    id: number;
+    license_id: number | null;
+    product_id: number | null;
+    product_name: string | null;
+    key: string;
+    code: string;
+    valid: boolean;
+    ip: string;
+    country: string | null;
+    hwid: string | null;
+    version: string | null;
+    excluded: boolean;
+    created_at: string;
+}
+
+export interface WhitelistGroup {
+    id: number;
+    name: string;
+    type: string;
+    key: string;
+    limit: number;
+    description: string;
+    created_at: string;
+}
+
+export interface WhitelistEntry {
+    id: number;
+    license_id: number;
+    group_id: number;
+    group: string;
+    value: string;
+    created_at: string;
 }
 
 export interface License {
@@ -55,7 +140,7 @@ export interface License {
     policy_name: string | null;
     customer_name: string | null;
     product: Pick<Product, "id" | "name" | "version" | "active"> | null;
-    policy: Policy | null;
+    policy: Pick<Policy, "id" | "name" | "type"> | null;
     customer: Pick<Customer, "id" | "name" | "email" | "discord_id"> | null;
     addons: number[];
     addon_names: string[];
@@ -82,8 +167,42 @@ export interface CustomerInput {
     name: string;
     email?: string | null;
     discord_id?: string | null;
+    fields?: Record<string, FieldValue>;
     blocked?: boolean;
     notes?: string;
+}
+
+export interface AddonInput {
+    product_id: number | string;
+    name: string;
+    price?: number;
+    currency?: string;
+}
+
+export interface PolicyInput {
+    product_id: number | string;
+    name: string;
+    type?: Policy["type"];
+    max_machines?: number;
+    duration?: number;
+    duration_unit?: Product["duration_unit"];
+    addons?: number[];
+}
+
+export interface RuleInput {
+    type: Rule["type"];
+    mode?: Rule["mode"];
+    value: string;
+    product_id?: number | string | null;
+    note?: string;
+}
+
+export interface WhitelistGroupInput {
+    name: string;
+    type: string;
+    key?: string;
+    limit?: number;
+    description?: string;
 }
 
 export interface LicenseInput {
@@ -114,9 +233,9 @@ export interface ValidatedLicense {
     key: string;
     status: string;
     product: Pick<Product, "id" | "name" | "version" | "active">;
-    policy: Policy | null;
+    policy: Pick<Policy, "id" | "name" | "type"> | null;
     customer: Pick<Customer, "id" | "name" | "email" | "discord_id" | "blocked"> | null;
-    addons: Addon[];
+    addons: Pick<Addon, "id" | "name" | "price" | "currency">[];
     expires_at: string | null;
     whitelists: Record<string, string[]>;
 }

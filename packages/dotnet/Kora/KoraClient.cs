@@ -37,9 +37,15 @@ public sealed class KoraClient : IDisposable
         if (!string.IsNullOrEmpty(apiKey)) http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
         this.product = product;
         this.publicKey = publicKey;
-        Licenses = new KoraResource(this, "licenses", "license");
-        Products = new KoraResource(this, "products", "product");
-        Customers = new KoraResource(this, "customers", "customer");
+        Licenses = new KoraResource(this, "licenses", "licenses", "license");
+        Products = new KoraResource(this, "products", "products", "product");
+        Customers = new KoraResource(this, "customers", "customers", "customer");
+        Addons = new KoraResource(this, "addons", "addons", "addon");
+        Policies = new KoraResource(this, "policies", "policies", "policy");
+        Rules = new KoraRules(this);
+        Whitelists = new KoraWhitelists(this);
+        Validations = new KoraListing(this, "validations", "validations");
+        Statuses = new KoraListing(this, "statuses", "statuses");
     }
 
     public KoraResource Licenses { get; }
@@ -47,6 +53,18 @@ public sealed class KoraClient : IDisposable
     public KoraResource Products { get; }
 
     public KoraResource Customers { get; }
+
+    public KoraResource Addons { get; }
+
+    public KoraResource Policies { get; }
+
+    public KoraRules Rules { get; }
+
+    public KoraWhitelists Whitelists { get; }
+
+    public KoraListing Validations { get; }
+
+    public KoraListing Statuses { get; }
 
     private async Task<(HttpStatusCode Status, string Text, string? Signature)> Send(HttpMethod method, string path, object? body, CancellationToken token)
     {
@@ -139,6 +157,13 @@ public sealed class KoraClient : IDisposable
         var expires = license["expires_at"];
         if (expires is not null && DateTimeOffset.Parse(expires.GetValue<string>()) < DateTimeOffset.UtcNow) throw new KoraException("Offline license expired");
         return license;
+    }
+
+    public async Task<JsonObject> FieldsAsync(CancellationToken token = default)
+    {
+        var data = await Call(HttpMethod.Get, "fields", null, token);
+        data.Remove("success");
+        return data;
     }
 
     public async Task<JsonObject> MergeAsync(string customer, string duplicate, CancellationToken token = default) => (await Call(HttpMethod.Post, $"customers/{Uri.EscapeDataString(customer)}/merge", new { customer_id = duplicate }, token))["customer"]!.AsObject();

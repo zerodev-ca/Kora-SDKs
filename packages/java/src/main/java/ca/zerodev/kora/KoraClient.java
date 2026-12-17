@@ -27,6 +27,12 @@ public class KoraClient {
     private final KoraResource licenses;
     private final KoraResource products;
     private final KoraResource customers;
+    private final KoraResource addons;
+    private final KoraResource policies;
+    private final KoraRules rules;
+    private final KoraWhitelists whitelists;
+    private final KoraListing validations;
+    private final KoraListing statuses;
 
     public KoraClient(String url, String apiKey, String product, String publicKey) {
         this.url = url.replaceAll("/+$", "").replaceAll("/api/v1$", "");
@@ -36,9 +42,15 @@ public class KoraClient {
         this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
         this.gson = new GsonBuilder().disableHtmlEscaping().create();
         this.signature = new KoraSignature();
-        this.licenses = new KoraResource(this, "licenses", "license");
-        this.products = new KoraResource(this, "products", "product");
-        this.customers = new KoraResource(this, "customers", "customer");
+        this.licenses = new KoraResource(this, "licenses", "licenses", "license");
+        this.products = new KoraResource(this, "products", "products", "product");
+        this.customers = new KoraResource(this, "customers", "customers", "customer");
+        this.addons = new KoraResource(this, "addons", "addons", "addon");
+        this.policies = new KoraResource(this, "policies", "policies", "policy");
+        this.rules = new KoraRules(this);
+        this.whitelists = new KoraWhitelists(this);
+        this.validations = new KoraListing(this, "validations", "validations");
+        this.statuses = new KoraListing(this, "statuses", "statuses");
     }
 
     public static class Builder {
@@ -85,6 +97,36 @@ public class KoraClient {
 
     public KoraResource customers() {
         return this.customers;
+    }
+
+    public KoraResource addons() {
+        return this.addons;
+    }
+
+    public KoraResource policies() {
+        return this.policies;
+    }
+
+    public KoraRules rules() {
+        return this.rules;
+    }
+
+    public KoraWhitelists whitelists() {
+        return this.whitelists;
+    }
+
+    public KoraListing validations() {
+        return this.validations;
+    }
+
+    public KoraListing statuses() {
+        return this.statuses;
+    }
+
+    public JsonObject fields() {
+        JsonObject data = this.call("GET", "/fields", null);
+        data.remove("success");
+        return data;
     }
 
     private HttpResponse<String> send(String method, String path, Object body) {

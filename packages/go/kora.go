@@ -29,9 +29,15 @@ type Client struct {
 	options   Options
 	base      string
 	http      *http.Client
-	Licenses  *Resource
-	Products  *Resource
-	Customers *Resource
+	Licenses    *Resource
+	Products    *Resource
+	Customers   *Resource
+	Addons      *Resource
+	Policies    *Resource
+	Rules       *Rules
+	Whitelists  *Whitelists
+	Validations *Listing
+	Statuses    *Listing
 }
 
 type Error struct {
@@ -53,10 +59,20 @@ func New(options Options) *Client {
 		base:    strings.TrimSuffix(strings.TrimRight(options.URL, "/"), "/api/v1"),
 		http:    &http.Client{Timeout: timeout},
 	}
-	client.Licenses = &Resource{client: client, name: "licenses", single: "license"}
-	client.Products = &Resource{client: client, name: "products", single: "product"}
-	client.Customers = &Resource{client: client, name: "customers", single: "customer"}
+	client.Licenses = client.resource("licenses", "licenses", "license")
+	client.Products = client.resource("products", "products", "product")
+	client.Customers = client.resource("customers", "customers", "customer")
+	client.Addons = client.resource("addons", "addons", "addon")
+	client.Policies = client.resource("policies", "policies", "policy")
+	client.Rules = &Rules{Resource: *client.resource("rules", "rules", "rule")}
+	client.Whitelists = &Whitelists{Resource: *client.resource("whitelists/groups", "groups", "group")}
+	client.Validations = &Listing{client: client, path: "validations", rows: "validations"}
+	client.Statuses = &Listing{client: client, path: "statuses", rows: "statuses"}
 	return client
+}
+
+func (c *Client) resource(path string, rows string, single string) *Resource {
+	return &Resource{Listing: Listing{client: c, path: path, rows: rows}, single: single}
 }
 
 type reply struct {
@@ -247,6 +263,14 @@ func (c *Client) Offline(file string) (*OfflineLicense, error) {
 		return nil, errors.New("offline license expired")
 	}
 	return &license, nil
+}
+
+func (c *Client) Fields(ctx context.Context) (*CustomerFields, error) {
+	var result CustomerFields
+	if err := c.call(ctx, http.MethodGet, "/fields", nil, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
 }
 
 func (c *Client) Merge(ctx context.Context, customer string, duplicate string) (map[string]any, error) {

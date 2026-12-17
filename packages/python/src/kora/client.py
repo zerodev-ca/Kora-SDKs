@@ -8,7 +8,7 @@ from urllib.parse import quote
 import requests
 
 from .error import KoraError
-from .resource import Resource
+from .resource import Listing, Resource, Rules, Whitelists
 from .signature import Signature
 from .types import DeactivationResponse, ValidationResponse
 
@@ -20,9 +20,15 @@ class Client:
         self.public_key = public_key
         self.timeout_sec = timeout_sec
         self.signature = Signature()
-        self.licenses = Resource(self, "licenses", "license")
-        self.products = Resource(self, "products", "product")
-        self.customers = Resource(self, "customers", "customer")
+        self.licenses = Resource(self, "licenses", "licenses", "license")
+        self.products = Resource(self, "products", "products", "product")
+        self.customers = Resource(self, "customers", "customers", "customer")
+        self.addons = Resource(self, "addons", "addons", "addon")
+        self.policies = Resource(self, "policies", "policies", "policy")
+        self.rules = Rules(self, "rules", "rules", "rule")
+        self.whitelists = Whitelists(self, "whitelists/groups", "groups", "group")
+        self.validations = Listing(self, "validations", "validations")
+        self.statuses = Listing(self, "statuses", "statuses")
 
     def _send(self, method: str, path: str, body: Optional[Dict[str, Any]] = None, params: Optional[Dict[str, Any]] = None) -> requests.Response:
         headers = {"Accept": "application/json"}
@@ -95,6 +101,10 @@ class Client:
         if license["expires_at"] is not None and datetime.fromisoformat(license["expires_at"].replace("Z", "+00:00")) < now:
             raise KoraError("Offline license expired", 0)
         return license
+
+    def fields(self) -> Dict[str, Any]:
+        data = self.call("GET", "/fields")
+        return {"name_format": data["name_format"], "notes": data["notes"], "total": data["total"], "fields": data["fields"]}
 
     def merge(self, customer: Union[int, str], duplicate: Union[int, str]) -> Dict[str, Any]:
         return self.call("POST", f"/customers/{quote(str(customer), safe='')}/merge", {"customer_id": duplicate})["customer"]

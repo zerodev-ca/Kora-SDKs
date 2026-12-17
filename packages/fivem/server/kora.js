@@ -80,13 +80,20 @@ class Kora {
         return reply.data;
     }
 
-    async resource(config, name, single, action, args) {
+    query(values) {
+        return new URLSearchParams(values ? Object.entries(values).map(([key, value]) => [key, String(value)]) : []).toString();
+    }
+
+    async page(config, path, values, rows) {
+        const data = await this.call(config, "GET", `${path}?${this.query(values)}`);
+        return { total: data.total, rows: data[rows] };
+    }
+
+    async resource(config, name, single, action, args, rows = name) {
         const path = `/${name}/${encodeURIComponent(String(args.id))}`;
         switch (action) {
-            case "list": {
-                const data = await this.call(config, "GET", `/${name}?${new URLSearchParams(args.query ? Object.entries(args.query).map(([key, value]) => [key, String(value)]) : [])}`);
-                return { total: data.total, rows: data[name] };
-            }
+            case "list":
+                return this.page(config, `/${name}`, args.query, rows);
             case "get":
                 return this.call(config, "GET", path);
             case "create":
@@ -97,6 +104,19 @@ class Kora {
                 return this.call(config, "DELETE", args.force ? `${path}?force=true` : path);
             case "merge":
                 return (await this.call(config, "POST", `${path}/merge`, { customer_id: args.customer_id })).customer;
+            case "exclude":
+                return this.call(config, "POST", "/rules/me", { type: args.type ? args.type : "ip" });
+            case "entries":
+                return this.page(config, "/licenses/whitelists", { license_id: args.license_id }, "whitelists");
+            case "add":
+                return (await this.call(config, "POST", "/licenses/whitelists", { license_id: args.license_id, group: args.group, value: args.value })).entry;
+            case "remove":
+                return this.call(config, "DELETE", `/licenses/whitelists/${encodeURIComponent(String(args.id))}`);
+            case "reset":
+                return this.call(config, "POST", "/licenses/whitelists/reset", args.group ? { license_id: args.license_id, group: args.group } : { license_id: args.license_id });
+            case "attach":
+            case "detach":
+                return (await this.call(config, "POST", `/whitelists/${action}`, { product_id: args.product_id, group: args.group })).product;
             default:
                 throw new Error(`Unknown action ${action}`);
         }
@@ -116,3 +136,10 @@ exports("offline", (config, file, callback) => kora.reply(Promise.resolve().then
 exports("licenses", (config, action, args, callback) => kora.reply(kora.resource(config, "licenses", "license", action, args), callback));
 exports("products", (config, action, args, callback) => kora.reply(kora.resource(config, "products", "product", action, args), callback));
 exports("customers", (config, action, args, callback) => kora.reply(kora.resource(config, "customers", "customer", action, args), callback));
+exports("addons", (config, action, args, callback) => kora.reply(kora.resource(config, "addons", "addon", action, args), callback));
+exports("policies", (config, action, args, callback) => kora.reply(kora.resource(config, "policies", "policy", action, args), callback));
+exports("rules", (config, action, args, callback) => kora.reply(kora.resource(config, "rules", "rule", action, args), callback));
+exports("whitelists", (config, action, args, callback) => kora.reply(kora.resource(config, "whitelists/groups", "group", action, args, "groups"), callback));
+exports("validations", (config, query, callback) => kora.reply(kora.page(config, "/validations", query, "validations"), callback));
+exports("statuses", (config, query, callback) => kora.reply(kora.page(config, "/statuses", query, "statuses"), callback));
+exports("fields", (config, callback) => kora.reply(kora.call(config, "GET", "/fields").then(data => ({ name_format: data.name_format, notes: data.notes, total: data.total, fields: data.fields })), callback));

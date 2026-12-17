@@ -35,3 +35,19 @@ type Page struct {
 	Total int
 	Rows  []map[string]any
 }
+
+type CustomerField struct {
+	Key      string   `json:"key"`
+	Label    string   `json:"label"`
+	Type     string   `json:"type"`
+	Options  []string `json:"options"`
+	Required bool     `json:"required"`
+	Column   bool     `json:"column"`
+}
+
+type CustomerFields struct {
+	NameFormat string          `json:"name_format"`
+	Notes      bool            `json:"notes"`
+	Total      int             `json:"total"`
+	Fields     []CustomerField `json:"fields"`
+}

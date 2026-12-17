@@ -94,16 +94,59 @@ impl Client {
         self
     }
 
+    fn resource(&self, path: &'static str, rows: &'static str, single: &'static str) -> Resource<'_> {
+        Resource { client: self, path, rows, single }
+    }
+
     pub fn licenses(&self) -> Resource<'_> {
-        Resource { client: self, name: "licenses", single: "license" }
+        self.resource("licenses", "licenses", "license")
     }
 
     pub fn products(&self) -> Resource<'_> {
-        Resource { client: self, name: "products", single: "product" }
+        self.resource("products", "products", "product")
     }
 
     pub fn customers(&self) -> Resource<'_> {
-        Resource { client: self, name: "customers", single: "customer" }
+        self.resource("customers", "customers", "customer")
+    }
+
+    pub fn addons(&self) -> Resource<'_> {
+        self.resource("addons", "addons", "addon")
+    }
+
+    pub fn policies(&self) -> Resource<'_> {
+        self.resource("policies", "policies", "policy")
+    }
+
+    pub fn rules(&self) -> Rules<'_> {
+        Rules(self.resource("rules", "rules", "rule"))
+    }
+
+    pub fn whitelists(&self) -> Whitelists<'_> {
+        Whitelists(self.resource("whitelists/groups", "groups", "group"))
+    }
+
+    pub fn validations(&self) -> Resource<'_> {
+        self.resource("validations", "validations", "validation")
+    }
+
+    pub fn statuses(&self) -> Resource<'_> {
+        self.resource("statuses", "statuses", "status")
+    }
+
+    pub fn fields(&self) -> Result<Value, Error> {
+        let mut data = self.call("GET", "/fields", &[], None)?;
+        if let Value::Object(map) = &mut data {
+            map.remove("success");
+        }
+        Ok(data)
+    }
+
+    fn page(&self, path: &str, query: &[(&str, &str)], rows: &str) -> Result<(i64, Vec<Value>), Error> {
+        let data = self.call("GET", path, query, None)?;
+        let list = data[rows].as_array().cloned().ok_or_else(|| Error::Json(format!("missing {rows}")))?;
+        let total = data["total"].as_i64().ok_or_else(|| Error::Json("missing total".to_string()))?;
+        Ok((total, list))
     }
 
     pub fn send(&self, method: &str, path: &str, query: &[(&str, &str)], body: Option<Value>) -> Result<Reply, Error> {
@@ -242,32 +285,70 @@ impl Client {
 
 pub struct Resource<'a> {
     client: &'a Client,
-    name: &'static str,
+    path: &'static str,
+    rows: &'static str,
     single: &'static str,
 }
 
 impl Resource<'_> {
     pub fn list(&self, query: &[(&str, &str)]) -> Result<(i64, Vec<Value>), Error> {
-        let data = self.client.call("GET", &format!("/{}", self.name), query, None)?;
-        let rows = data[self.name].as_array().cloned().ok_or_else(|| Error::Json(format!("missing {}", self.name)))?;
-        let total = data["total"].as_i64().ok_or_else(|| Error::Json("missing total".to_string()))?;
-        Ok((total, rows))
+        self.client.page(&format!("/{}", self.path), query, self.rows)
     }
 
     pub fn get(&self, id: &str) -> Result<Value, Error> {
-        self.client.call("GET", &format!("/{}/{}", self.name, id), &[], None)
+        self.client.call("GET", &format!("/{}/{}", self.path, id), &[], None)
     }
 
     pub fn create(&self, fields: Value) -> Result<Value, Error> {
-        Ok(self.client.call("POST", &format!("/{}", self.name), &[], Some(fields))?[self.single].clone())
+        Ok(self.client.call("POST", &format!("/{}", self.path), &[], Some(fields))?[self.single].clone())
     }
 
     pub fn update(&self, id: &str, fields: Value) -> Result<Value, Error> {
-        Ok(self.client.call("PATCH", &format!("/{}/{}", self.name, id), &[], Some(fields))?[self.single].clone())
+        Ok(self.client.call("PATCH", &format!("/{}/{}", self.path, id), &[], Some(fields))?[self.single].clone())
     }
 
     pub fn delete(&self, id: &str, force: bool) -> Result<(), Error> {
         let query: &[(&str, &str)] = if force { &[("force", "true")] } else { &[] };
-        self.client.call("DELETE", &format!("/{}/{}", self.name, id), query, None).map(|_| ())
+        self.client.call("DELETE", &format!("/{}/{}", self.path, id), query, None).map(|_| ())
+    }
+}
+
+pub struct Rules<'a>(pub Resource<'a>);
+
+impl Rules<'_> {
+    pub fn exclude(&self, kind: &str) -> Result<Value, Error> {
+        self.0.client.call("POST", "/rules/me", &[], Some(json!({ "type": kind })))
+    }
+}
+
+pub struct Whitelists<'a>(pub Resource<'a>);
+
+impl Whitelists<'_> {
+    pub fn entries(&self, license: &str) -> Result<(i64, Vec<Value>), Error> {
+        self.0.client.page("/licenses/whitelists", &[("license_id", license)], "whitelists")
+    }
+
+    pub fn add(&self, license: &str, group: &str, value: &str) -> Result<Value, Error> {
+        Ok(self.0.client.call("POST", "/licenses/whitelists", &[], Some(json!({ "license_id": license, "group": group, "value": value })))?["entry"].clone())
+    }
+
+    pub fn remove(&self, entry: &str) -> Result<(), Error> {
+        self.0.client.call("DELETE", &format!("/licenses/whitelists/{entry}"), &[], None).map(|_| ())
+    }
+
+    pub fn reset(&self, license: &str, group: Option<&str>) -> Result<(), Error> {
+        let body = match group {
+            Some(name) => json!({ "license_id": license, "group": name }),
+            None => json!({ "license_id": license }),
+        };
+        self.0.client.call("POST", "/licenses/whitelists/reset", &[], Some(body)).map(|_| ())
+    }
+
+    pub fn attach(&self, product: &str, group: &str) -> Result<Value, Error> {
+        Ok(self.0.client.call("POST", "/whitelists/attach", &[], Some(json!({ "product_id": product, "group": group })))?["product"].clone())
+    }
+
+    pub fn detach(&self, product: &str, group: &str) -> Result<Value, Error> {
+        Ok(self.0.client.call("POST", "/whitelists/detach", &[], Some(json!({ "product_id": product, "group": group })))?["product"].clone())
     }
 }

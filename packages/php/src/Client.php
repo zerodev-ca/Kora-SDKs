@@ -7,14 +7,26 @@ class Client
     public readonly Resource $licenses;
     public readonly Resource $products;
     public readonly Resource $customers;
+    public readonly Resource $addons;
+    public readonly Resource $policies;
+    public readonly Rules $rules;
+    public readonly Whitelists $whitelists;
+    public readonly Listing $validations;
+    public readonly Listing $statuses;
     private string $base;
 
     public function __construct(string $url, private ?string $apiKey = null, private ?string $product = null, private ?string $publicKey = null, private int $timeout = 15)
     {
         $this->base = preg_replace("#/api/v1$#", "", rtrim($url, "/"));
-        $this->licenses = new Resource($this, "licenses", "license");
-        $this->products = new Resource($this, "products", "product");
-        $this->customers = new Resource($this, "customers", "customer");
+        $this->licenses = new Resource($this, "licenses", "licenses", "license");
+        $this->products = new Resource($this, "products", "products", "product");
+        $this->customers = new Resource($this, "customers", "customers", "customer");
+        $this->addons = new Resource($this, "addons", "addons", "addon");
+        $this->policies = new Resource($this, "policies", "policies", "policy");
+        $this->rules = new Rules($this, "rules", "rules", "rule");
+        $this->whitelists = new Whitelists($this, "whitelists/groups", "groups", "group");
+        $this->validations = new Listing($this, "validations", "validations");
+        $this->statuses = new Listing($this, "statuses", "statuses");
     }
 
     private function send(string $method, string $path, ?array $body = null): array
@@ -134,6 +146,12 @@ class Client
             throw new KoraException("Offline license expired");
         }
         return $license;
+    }
+
+    public function fields(): array
+    {
+        $data = $this->call("GET", "/fields");
+        return ["name_format" => $data["name_format"], "notes" => $data["notes"], "total" => $data["total"], "fields" => $data["fields"]];
     }
 
     public function merge(int|string $customer, int|string $duplicate): array

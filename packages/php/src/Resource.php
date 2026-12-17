@@ -2,40 +2,35 @@
 
 namespace ZeroDev\Kora;
 
-class Resource
+class Resource extends Listing
 {
-    public function __construct(private Client $client, private string $name, private string $single)
+    public function __construct(Client $client, string $path, string $rows, private string $single)
     {
+        parent::__construct($client, $path, $rows);
     }
 
-    private function path(int|string $id): string
+    private function item(int|string $id): string
     {
-        return "/{$this->name}/" . rawurlencode((string) $id);
-    }
-
-    public function list(array $query = []): array
-    {
-        $data = $this->client->call("GET", "/{$this->name}" . ($query ? "?" . http_build_query($query) : ""));
-        return ["total" => $data["total"], "rows" => $data[$this->name]];
+        return "/{$this->path}/" . rawurlencode((string) $id);
     }
 
     public function get(int|string $id): array
     {
-        return $this->client->call("GET", $this->path($id));
+        return $this->client->call("GET", $this->item($id));
     }
 
     public function create(array $fields): array
     {
-        return $this->client->call("POST", "/{$this->name}", $fields)[$this->single];
+        return $this->client->call("POST", "/{$this->path}", $fields)[$this->single];
     }
 
     public function update(int|string $id, array $fields): array
     {
-        return $this->client->call("PATCH", $this->path($id), $fields)[$this->single];
+        return $this->client->call("PATCH", $this->item($id), $fields)[$this->single];
     }
 
     public function delete(int|string $id, bool $force = false): void
     {
-        $this->client->call("DELETE", $this->path($id) . ($force ? "?force=true" : ""));
+        $this->client->call("DELETE", $this->item($id) . ($force ? "?force=true" : ""));
     }
 }

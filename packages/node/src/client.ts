@@ -1,23 +1,68 @@
 import { KoraError } from "./error.js";
-import { Resource, type Transport } from "./resource.js";
+import { Listing, Resource, query, type Transport } from "./resource.js";
 import { Signature } from "./signature.js";
-import type { ClientOptions, Customer, CustomerInput, DeactivationResponse, License, LicenseInput, OfflineLicense, Product, ProductInput, ValidationResponse } from "./types.js";
+import type { Addon, AddonInput, ClientOptions, Customer, CustomerFields, CustomerInput, DeactivationResponse, License, LicenseInput, OfflineLicense, Page, Policy, PolicyInput, Product, ProductInput, Rule, RuleInput, Status, ValidationLog, ValidationResponse, WhitelistEntry, WhitelistGroup, WhitelistGroupInput } from "./types.js";
 
 type Reply = { status: number; text: string; signature: string | null; data: Record<string, unknown> };
+
+class Rules extends Resource<Rule, RuleInput> {
+    exclude(type: Rule["type"] = "ip"): Promise<Rule> {
+        return this.transport.call<Rule>("POST", "/rules/me", { type });
+    }
+}
+
+class Whitelists extends Resource<WhitelistGroup, WhitelistGroupInput> {
+    async entries(license: number | string): Promise<Page<WhitelistEntry>> {
+        const data = await this.transport.call<{ total: number; whitelists: WhitelistEntry[] }>("GET", `/licenses/whitelists${query({ license_id: license })}`);
+        return { total: data.total, rows: data.whitelists };
+    }
+
+    async add(license: number | string, group: string, value: string): Promise<WhitelistEntry> {
+        return (await this.transport.call<{ entry: WhitelistEntry }>("POST", "/licenses/whitelists", { license_id: license, group, value })).entry;
+    }
+
+    async remove(entry: number | string): Promise<void> {
+        await this.transport.call("DELETE", `/licenses/whitelists/${encodeURIComponent(String(entry))}`);
+    }
+
+    async reset(license: number | string, group?: string): Promise<void> {
+        await this.transport.call("POST", "/licenses/whitelists/reset", group === undefined ? { license_id: license } : { license_id: license, group });
+    }
+
+    async attach(product: number | string, group: string): Promise<Pick<Product, "id" | "name"> & { whitelist_groups: string[] }> {
+        return (await this.transport.call<{ product: Pick<Product, "id" | "name"> & { whitelist_groups: string[] } }>("POST", "/whitelists/attach", { product_id: product, group })).product;
+    }
+
+    async detach(product: number | string, group: string): Promise<Pick<Product, "id" | "name"> & { whitelist_groups: string[] }> {
+        return (await this.transport.call<{ product: Pick<Product, "id" | "name"> & { whitelist_groups: string[] } }>("POST", "/whitelists/detach", { product_id: product, group })).product;
+    }
+}
 
 export class Client implements Transport {
     readonly licenses: Resource<License, LicenseInput>;
     readonly products: Resource<Product, ProductInput>;
     readonly customers: Resource<Customer, CustomerInput>;
+    readonly addons: Resource<Addon, AddonInput>;
+    readonly policies: Resource<Policy, PolicyInput>;
+    readonly rules: Rules;
+    readonly whitelists: Whitelists;
+    readonly validations: Listing<ValidationLog>;
+    readonly statuses: Listing<Status>;
     private options: ClientOptions;
     private signature: Signature;
 
     constructor(options: ClientOptions) {
         this.options = options;
         this.signature = new Signature();
-        this.licenses = new Resource(this, "licenses", "license");
-        this.products = new Resource(this, "products", "product");
-        this.customers = new Resource(this, "customers", "customer");
+        this.licenses = new Resource(this, "licenses", "licenses", "license");
+        this.products = new Resource(this, "products", "products", "product");
+        this.customers = new Resource(this, "customers", "customers", "customer");
+        this.addons = new Resource(this, "addons", "addons", "addon");
+        this.policies = new Resource(this, "policies", "policies", "policy");
+        this.rules = new Rules(this, "rules", "rules", "rule");
+        this.whitelists = new Whitelists(this, "whitelists/groups", "groups", "group");
+        this.validations = new Listing(this, "validations", "validations");
+        this.statuses = new Listing(this, "statuses", "statuses");
     }
 
     url(path: string): string {
@@ -91,6 +136,11 @@ export class Client implements Transport {
         if (Date.parse(license.refresh_after) < Date.now()) throw new KoraError("Offline license needs a refresh", 0);
         if (license.expires_at !== null && Date.parse(license.expires_at) < Date.now()) throw new KoraError("Offline license expired", 0);
         return license;
+    }
+
+    async fields(): Promise<CustomerFields> {
+        const data = await this.call<CustomerFields>("GET", "/fields");
+        return { name_format: data.name_format, notes: data.notes, total: data.total, fields: data.fields };
     }
 
     async merge(customer: number | string, duplicate: number | string): Promise<Customer> {
