@@ -1,7 +1,9 @@
+import { randomBytes } from "crypto";
+import { Device } from "./device.js";
 import { KoraError } from "./error.js";
 import { Listing, Resource, query, type Transport } from "./resource.js";
 import { Signature } from "./signature.js";
-import type { Addon, AddonInput, ClientOptions, Customer, CustomerFields, CustomerInput, DeactivationResponse, License, LicenseInput, OfflineLicense, Page, Policy, PolicyInput, Product, ProductInput, Rule, RuleInput, Status, ValidationLog, ValidationResponse, WhitelistEntry, WhitelistGroup, WhitelistGroupInput } from "./types.js";
+import type { Addon, AddonInput, ClientOptions, Customer, CustomerFields, CustomerInput, DeactivationResponse, License, LicenseInput, OfflineLicense, Page, Policy, PolicyInput, Product, ProductInput, Rule, RuleInput, Status, ValidatedLicense, ValidationLog, ValidationResponse, WhitelistEntry, WhitelistGroup, WhitelistGroupInput } from "./types.js";
 
 type Reply = { status: number; text: string; signature: string | null; data: Record<string, unknown> };
 
@@ -95,12 +97,24 @@ export class Client implements Transport {
     }
 
     private async check(path: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
-        const reply = await this.send("POST", path, body);
+        const nonce = randomBytes(16).toString("hex");
+        const reply = await this.send("POST", path, { ...(this.options.device === true ? { hwid: this.device() } : {}), ...body, nonce });
         if (reply.status === 429 || reply.status >= 500) this.fail(reply);
         if (this.options.publicKey !== undefined && this.options.publicKey.length > 0 && !this.signature.verify(reply.text, reply.signature, this.options.publicKey)) {
             throw new KoraError("Response signature verification failed", reply.status);
         }
+        if (this.options.publicKey !== undefined && this.options.publicKey.length > 0 && reply.data.nonce !== nonce) throw new KoraError("Response does not match this request. Kora may need an update", reply.status);
         return reply.data;
+    }
+
+    device(): string {
+        return new Device().id(this.options.folder !== undefined ? this.options.folder : process.cwd());
+    }
+
+    has(license: ValidatedLicense | OfflineLicense | null, addon: string): boolean {
+        if (license === null) return false;
+        if ("addon_codes" in license) return license.addon_codes.includes(addon);
+        return license.addons.some(entry => typeof entry !== "string" && entry.code === addon);
     }
 
     private body(key: string, product: string | undefined, fields: Record<string, unknown>): Record<string, unknown> {

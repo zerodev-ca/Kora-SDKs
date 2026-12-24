@@ -52,6 +52,7 @@ public class KoraResponse {
 
     public static class Addon {
         private long id;
+        private String code;
         private String name;
         private double price;
         private String currency;
@@ -62,6 +63,10 @@ public class KoraResponse {
 
         public String getName() {
             return this.name;
+        }
+
+        public String getCode() {
+            return this.code;
         }
 
         public double getPrice() {
@@ -126,6 +131,10 @@ public class KoraResponse {
 
         public List<Addon> getAddons() {
             return this.addons;
+        }
+
+        public boolean has(String addon) {
+            return this.addons.stream().anyMatch(entry -> addon.equals(entry.getCode()));
         }
     }
 

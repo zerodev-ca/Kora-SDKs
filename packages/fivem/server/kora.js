@@ -42,10 +42,25 @@ class Kora {
         }
     }
 
+    device() {
+        const saved = GetResourceKvpString("kora_device");
+        if (saved) return saved;
+        const id = crypto.randomBytes(16).toString("hex");
+        SetResourceKvp("kora_device", id);
+        return id;
+    }
+
+    has(license, addon) {
+        if (!license) return false;
+        return Array.isArray(license.addon_codes) ? license.addon_codes.includes(addon) : license.addons.some(entry => entry.code === addon);
+    }
+
     async check(config, path, body) {
-        const reply = await this.send(config, "POST", path, { ...(config.fields ? config.fields : {}), ...body });
+        const nonce = crypto.randomBytes(16).toString("hex");
+        const reply = await this.send(config, "POST", path, { ...(config.device ? { hwid: this.device() } : {}), ...(config.fields ? config.fields : {}), ...body, nonce });
         if (reply.status === 429 || reply.status >= 500) throw this.fail(reply);
         if (!this.verified(config, reply)) throw Object.assign(new Error("Response signature verification failed"), { status: reply.status });
+        if (config.publicKey && reply.data.nonce !== nonce) throw Object.assign(new Error("Response does not match this request. Kora may need an update"), { status: reply.status });
         return reply.data;
     }
 
@@ -133,6 +148,8 @@ exports("validate", (config, key, callback, product) => kora.reply(kora.validate
 exports("activate", (config, key, callback, product) => kora.reply(kora.activate(config, key, product), (success, data) => callback(success && data.valid === true, data)));
 exports("deactivate", (config, key, callback) => kora.reply(kora.deactivate(config, key), (success, data) => callback(success && data.success === true, data)));
 exports("offline", (config, file, callback) => kora.reply(Promise.resolve().then(() => kora.offline(config, file)), callback));
+exports("device", () => kora.device());
+exports("has", (license, addon) => kora.has(license, addon));
 exports("licenses", (config, action, args, callback) => kora.reply(kora.resource(config, "licenses", "license", action, args), callback));
 exports("products", (config, action, args, callback) => kora.reply(kora.resource(config, "products", "product", action, args), callback));
 exports("customers", (config, action, args, callback) => kora.reply(kora.resource(config, "customers", "customer", action, args), callback));

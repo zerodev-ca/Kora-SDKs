@@ -1,24 +1,29 @@
 import base64
 import json
+import os
 import re
+import secrets
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Union
 from urllib.parse import quote
 
 import requests
 
+from .device import Device
 from .error import KoraError
 from .resource import Listing, Resource, Rules, Whitelists
 from .signature import Signature
 from .types import DeactivationResponse, ValidationResponse
 
 class Client:
-    def __init__(self, url: str, api_key: Optional[str] = None, product: Optional[str] = None, public_key: Optional[str] = None, timeout_sec: float = 15.0):
+    def __init__(self, url: str, api_key: Optional[str] = None, product: Optional[str] = None, public_key: Optional[str] = None, timeout_sec: float = 15.0, device: bool = False, folder: Optional[str] = None):
         self.url = re.sub(r"/api/v1$", "", url.rstrip("/"))
         self.api_key = api_key
         self.product = product
         self.public_key = public_key
         self.timeout_sec = timeout_sec
+        self.use_device = device
+        self.folder = folder
         self.signature = Signature()
         self.licenses = Resource(self, "licenses", "licenses", "license")
         self.products = Resource(self, "products", "products", "product")
@@ -54,12 +59,26 @@ class Client:
         return self._data(response)
 
     def _check(self, path: str, body: Dict[str, Any]) -> Dict[str, Any]:
-        response = self._send("POST", path, body)
+        nonce = secrets.token_hex(16)
+        response = self._send("POST", path, {**({"hwid": self.device()} if self.use_device else {}), **body, "nonce": nonce})
         if response.status_code == 429 or response.status_code >= 500:
             self._fail(response)
         if self.public_key and not self.signature.verify(response.text, response.headers.get("x-kora-signature"), self.public_key):
             raise KoraError("Response signature verification failed", response.status_code)
-        return self._data(response)
+        data = self._data(response)
+        if self.public_key and data.get("nonce") != nonce:
+            raise KoraError("Response does not match this request. Kora may need an update", response.status_code)
+        return data
+
+    def device(self) -> str:
+        return Device().id(self.folder if self.folder is not None else os.getcwd())
+
+    def has(self, license: Optional[Dict[str, Any]], addon: str) -> bool:
+        if license is None:
+            return False
+        if "addon_codes" in license:
+            return addon in license["addon_codes"]
+        return any(isinstance(entry, dict) and entry.get("code") == addon for entry in license["addons"])
 
     def _body(self, key: str, product: Optional[str], fields: Dict[str, Any]) -> Dict[str, Any]:
         name = product if product is not None else self.product

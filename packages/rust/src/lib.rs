@@ -1,4 +1,7 @@
+mod device;
+
 use std::fmt;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -15,6 +18,8 @@ pub enum Error {
     Status(u16, String),
     Signature,
     Offline(String),
+    Device(String),
+    Nonce,
     Json(String),
 }
 
@@ -25,6 +30,8 @@ impl fmt::Display for Error {
             Error::Status(status, message) => write!(formatter, "{message} ({status})"),
             Error::Signature => write!(formatter, "Response signature verification failed"),
             Error::Offline(message) => write!(formatter, "{message}"),
+            Error::Device(message) => write!(formatter, "{message}"),
+            Error::Nonce => write!(formatter, "Response does not match this request. Kora may need an update"),
             Error::Json(message) => write!(formatter, "Kora sent an unexpected answer: {message}"),
         }
     }
@@ -41,6 +48,19 @@ pub struct Validation {
     pub timestamp: i64,
 }
 
+impl Validation {
+    pub fn has(&self, addon: &str) -> bool {
+        matches!(&self.license, Some(license) if has(license, addon))
+    }
+}
+
+pub fn has(license: &Value, addon: &str) -> bool {
+    match license["addon_codes"].as_array() {
+        Some(codes) => codes.iter().any(|code| code == addon),
+        None => matches!(license["addons"].as_array(), Some(addons) if addons.iter().any(|entry| entry["code"] == addon)),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Deactivation {
     pub success: bool,
@@ -55,6 +75,8 @@ pub struct Client {
     api_key: Option<String>,
     product: Option<String>,
     public_key: Option<String>,
+    device: bool,
+    folder: PathBuf,
     agent: ureq::Agent,
 }
 
@@ -75,6 +97,8 @@ impl Client {
             api_key: None,
             product: None,
             public_key: None,
+            device: false,
+            folder: PathBuf::new(),
             agent: ureq::AgentBuilder::new().timeout(Duration::from_secs(15)).build(),
         }
     }
@@ -92,6 +116,20 @@ impl Client {
     pub fn public_key(mut self, key: impl Into<String>) -> Self {
         self.public_key = Some(key.into());
         self
+    }
+
+    pub fn device(mut self, device: bool) -> Self {
+        self.device = device;
+        self
+    }
+
+    pub fn folder(mut self, folder: impl Into<PathBuf>) -> Self {
+        self.folder = folder.into();
+        self
+    }
+
+    pub fn device_id(&self) -> Result<String, Error> {
+        device::id(&self.folder)
     }
 
     fn resource(&self, path: &'static str, rows: &'static str, single: &'static str) -> Resource<'_> {
@@ -210,25 +248,34 @@ impl Client {
         self.key()?.verify(message, &signature).map_err(|_| Error::Signature)
     }
 
-    fn check<T: DeserializeOwned>(&self, path: &str, body: Value) -> Result<T, Error> {
-        let reply = self.send("POST", path, &[], Some(body))?;
+    fn check<T: DeserializeOwned>(&self, path: &str, mut body: Map<String, Value>) -> Result<T, Error> {
+        let nonce = device::random()?;
+        body.insert("nonce".to_string(), json!(nonce));
+        if self.device && !body.contains_key("hwid") {
+            body.insert("hwid".to_string(), json!(self.device_id()?));
+        }
+        let reply = self.send("POST", path, &[], Some(Value::Object(body)))?;
         if reply.status == 429 || reply.status >= 500 {
             return Err(Self::fail(&reply));
         }
         if self.public_key.is_some() {
             let signature = reply.signature.as_deref().ok_or(Error::Signature)?;
             self.verify(reply.text.as_bytes(), &STANDARD.decode(signature).map_err(|_| Error::Signature)?)?;
+            let answer: Value = serde_json::from_str(&reply.text).map_err(|error| Error::Json(error.to_string()))?;
+            if answer["nonce"] != nonce {
+                return Err(Error::Nonce);
+            }
         }
         serde_json::from_str(&reply.text).map_err(|error| Error::Json(error.to_string()))
     }
 
-    fn body(&self, key: &str, fields: &[(&str, &str)], product: bool) -> Value {
+    fn body(&self, key: &str, fields: &[(&str, &str)], product: bool) -> Map<String, Value> {
         let mut body: Map<String, Value> = fields.iter().map(|(name, value)| (name.to_string(), json!(value))).collect();
         body.insert("license_key".to_string(), json!(key));
         if let (true, Some(name), false) = (product, &self.product, body.contains_key("product_name")) {
             body.insert("product_name".to_string(), json!(name));
         }
-        Value::Object(body)
+        body
     }
 
     pub fn validate(&self, key: &str, fields: &[(&str, &str)]) -> Result<Validation, Error> {

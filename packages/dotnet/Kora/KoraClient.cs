@@ -28,8 +28,10 @@ public sealed class KoraClient : IDisposable
     private readonly HttpClient http;
     private readonly string? product;
     private readonly string? publicKey;
+    private readonly bool device;
+    private readonly string folder;
 
-    public KoraClient(string url, string? apiKey = null, string? product = null, string? publicKey = null, TimeSpan? timeout = null)
+    public KoraClient(string url, string? apiKey = null, string? product = null, string? publicKey = null, TimeSpan? timeout = null, bool device = false, string? folder = null)
     {
         var trimmed = url.TrimEnd('/');
         http = new HttpClient { BaseAddress = new Uri((trimmed.EndsWith("/api/v1") ? trimmed : trimmed + "/api/v1") + "/"), Timeout = timeout.HasValue ? timeout.Value : TimeSpan.FromSeconds(15) };
@@ -37,6 +39,8 @@ public sealed class KoraClient : IDisposable
         if (!string.IsNullOrEmpty(apiKey)) http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
         this.product = product;
         this.publicKey = publicKey;
+        this.device = device;
+        this.folder = folder is null ? Directory.GetCurrentDirectory() : folder;
         Licenses = new KoraResource(this, "licenses", "licenses", "license");
         Products = new KoraResource(this, "products", "products", "product");
         Customers = new KoraResource(this, "customers", "customers", "customer");
@@ -110,10 +114,23 @@ public sealed class KoraClient : IDisposable
 
     private async Task<T> Check<T>(string path, Dictionary<string, object?> body, CancellationToken token)
     {
+        var nonce = KoraDevice.Random();
+        body["nonce"] = nonce;
+        if (device && !body.ContainsKey("hwid")) body["hwid"] = DeviceId();
         var (status, text, signature) = await Send(HttpMethod.Post, path, body, token);
         if (status == HttpStatusCode.TooManyRequests || (int)status >= 500) throw Fail(status, text);
         if (!string.IsNullOrEmpty(publicKey) && (signature is null || !Verify(Encoding.UTF8.GetBytes(text), Convert.FromBase64String(signature)))) throw new KoraException("Response signature verification failed", (int)status);
+        if (!string.IsNullOrEmpty(publicKey) && (JsonNode.Parse(text)!["nonce"] is not JsonValue answer || answer.GetValue<string>() != nonce)) throw new KoraException("Response does not match this request. Kora may need an update", (int)status);
         return JsonSerializer.Deserialize<T>(text, Json)!;
+    }
+
+    public string DeviceId() => KoraDevice.Id(folder);
+
+    public static bool Has(JsonObject? license, string addon)
+    {
+        if (license is null) return false;
+        if (license["addon_codes"] is JsonArray codes) return codes.Any(code => code is not null && code.GetValue<string>() == addon);
+        return license["addons"] is JsonArray addons && addons.Any(entry => entry is JsonObject fields && fields["code"] is JsonValue code && code.GetValue<string>() == addon);
     }
 
     private Dictionary<string, object?> Body(string key, Dictionary<string, string>? fields, string? name)

@@ -10,6 +10,16 @@ type ValidationResponse struct {
 	Timestamp int64          `json:"timestamp"`
 }
 
+func (r *ValidationResponse) Has(addon string) bool {
+	addons, _ := r.License["addons"].([]any)
+	for _, entry := range addons {
+		if fields, ok := entry.(map[string]any); ok && fields["code"] == addon {
+			return true
+		}
+	}
+	return false
+}
+
 type DeactivationResponse struct {
 	Success   bool   `json:"success"`
 	Code      string `json:"code"`
@@ -25,10 +35,20 @@ type OfflineLicense struct {
 	Product      map[string]any      `json:"product"`
 	Customer     map[string]any      `json:"customer"`
 	Addons       []string            `json:"addons"`
+	AddonCodes   []string            `json:"addon_codes"`
 	Whitelists   map[string][]string `json:"whitelists"`
 	ExpiresAt    *time.Time          `json:"expires_at"`
 	IssuedAt     time.Time           `json:"issued_at"`
 	RefreshAfter time.Time           `json:"refresh_after"`
+}
+
+func (l *OfflineLicense) Has(addon string) bool {
+	for _, code := range l.AddonCodes {
+		if code == addon {
+			return true
+		}
+	}
+	return false
 }
 
 type Page struct {

@@ -4,6 +4,8 @@ export interface ClientOptions {
     product?: string;
     publicKey?: string;
     timeoutMs?: number;
+    device?: boolean;
+    folder?: string;
 }
 
 export interface Product {
@@ -11,6 +13,8 @@ export interface Product {
     name: string;
     description: string;
     version: string;
+    min_version: string;
+    offline: boolean;
     price: number;
     currency: string;
     duration: number;
@@ -62,6 +66,7 @@ export interface Status {
 export interface Addon {
     id: number;
     product_id: number;
+    code: string;
     name: string;
     price: number;
     currency: string;
@@ -113,7 +118,8 @@ export interface ValidationLog {
 export interface WhitelistGroup {
     id: number;
     name: string;
-    type: string;
+    type: "ip" | "device" | "header" | "body";
+    source: "kora" | "product";
     key: string;
     limit: number;
     description: string;
@@ -156,6 +162,8 @@ export interface ProductInput {
     name: string;
     description?: string;
     version?: string;
+    min_version?: string;
+    offline?: boolean;
     price?: number;
     currency?: string;
     duration?: number;
@@ -174,6 +182,7 @@ export interface CustomerInput {
 
 export interface AddonInput {
     product_id: number | string;
+    code?: string;
     name: string;
     price?: number;
     currency?: string;
@@ -199,7 +208,8 @@ export interface RuleInput {
 
 export interface WhitelistGroupInput {
     name: string;
-    type: string;
+    type: WhitelistGroup["type"];
+    source?: WhitelistGroup["source"];
     key?: string;
     limit?: number;
     description?: string;
@@ -232,10 +242,10 @@ export interface Page<T> {
 export interface ValidatedLicense {
     key: string;
     status: string;
-    product: Pick<Product, "id" | "name" | "version" | "active">;
+    product: Pick<Product, "id" | "name" | "version" | "min_version" | "active">;
     policy: Pick<Policy, "id" | "name" | "type"> | null;
     customer: Pick<Customer, "id" | "name" | "email" | "discord_id" | "blocked"> | null;
-    addons: Pick<Addon, "id" | "name" | "price" | "currency">[];
+    addons: Pick<Addon, "id" | "code" | "name" | "price" | "currency">[];
     expires_at: string | null;
     whitelists: Record<string, string[]>;
 }
@@ -246,6 +256,7 @@ export interface ValidationResponse {
     message: string;
     license: ValidatedLicense | null;
     timestamp: number;
+    nonce?: string;
 }
 
 export interface DeactivationResponse {
@@ -254,6 +265,7 @@ export interface DeactivationResponse {
     message: string;
     removed: number;
     timestamp: number;
+    nonce?: string;
 }
 
 export interface OfflineLicense {
@@ -263,6 +275,7 @@ export interface OfflineLicense {
     product: Pick<Product, "id" | "name">;
     customer: Pick<Customer, "id" | "name" | "email"> | null;
     addons: string[];
+    addon_codes: string[];
     whitelists: Record<string, string[]>;
     expires_at: string | null;
     issued_at: string;

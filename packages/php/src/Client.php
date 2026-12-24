@@ -15,7 +15,7 @@ class Client
     public readonly Listing $statuses;
     private string $base;
 
-    public function __construct(string $url, private ?string $apiKey = null, private ?string $product = null, private ?string $publicKey = null, private int $timeout = 15)
+    public function __construct(string $url, private ?string $apiKey = null, private ?string $product = null, private ?string $publicKey = null, private int $timeout = 15, private bool $device = false, private ?string $folder = null)
     {
         $this->base = preg_replace("#/api/v1$#", "", rtrim($url, "/"));
         $this->licenses = new Resource($this, "licenses", "licenses", "license");
@@ -83,14 +83,31 @@ class Client
 
     private function check(string $path, array $body): array
     {
-        $reply = $this->send("POST", $path, $body);
+        $nonce = bin2hex(random_bytes(16));
+        $reply = $this->send("POST", $path, array_merge($this->device && !isset($body["hwid"]) ? ["hwid" => $this->device()] : [], $body, ["nonce" => $nonce]));
         if ($reply["status"] === 429 || $reply["status"] >= 500) {
             throw $this->fail($reply);
         }
         if ($this->publicKey && !$this->verify($reply["text"], (string) $reply["signature"])) {
             throw new KoraException("Response signature verification failed", $reply["status"]);
         }
+        if ($this->publicKey && (!isset($reply["data"]["nonce"]) || $reply["data"]["nonce"] !== $nonce)) {
+            throw new KoraException("Response does not match this request. Kora may need an update", $reply["status"]);
+        }
         return $reply["data"];
+    }
+
+    public function device(): string
+    {
+        return (new Device())->id($this->folder !== null ? $this->folder : getcwd());
+    }
+
+    public function has(?array $license, string $addon): bool
+    {
+        if ($license === null) {
+            return false;
+        }
+        return in_array($addon, isset($license["addon_codes"]) ? $license["addon_codes"] : array_column($license["addons"], "code"), true);
     }
 
     private function body(string $key, array $fields, ?string $product): array

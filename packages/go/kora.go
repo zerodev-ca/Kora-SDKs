@@ -23,12 +23,14 @@ type Options struct {
 	Product   string
 	PublicKey string
 	Timeout   time.Duration
+	Device    bool
+	Folder    string
 }
 
 type Client struct {
-	options   Options
-	base      string
-	http      *http.Client
+	options     Options
+	base        string
+	http        *http.Client
 	Licenses    *Resource
 	Products    *Resource
 	Customers   *Resource
@@ -167,6 +169,18 @@ func (c *Client) verify(r *reply) error {
 }
 
 func (c *Client) check(ctx context.Context, path string, body map[string]any, out any) error {
+	nonce, err := random()
+	if err != nil {
+		return err
+	}
+	body["nonce"] = nonce
+	if _, set := body["hwid"]; !set && c.options.Device {
+		id, err := c.DeviceID()
+		if err != nil {
+			return err
+		}
+		body["hwid"] = id
+	}
 	r, err := c.send(ctx, http.MethodPost, path, body)
 	if err != nil {
 		return err
@@ -176,6 +190,15 @@ func (c *Client) check(ctx context.Context, path string, body map[string]any, ou
 	}
 	if err := c.verify(r); err != nil {
 		return err
+	}
+	var answer struct {
+		Nonce string `json:"nonce"`
+	}
+	if err := json.Unmarshal(r.body, &answer); err != nil {
+		return err
+	}
+	if c.options.PublicKey != "" && answer.Nonce != nonce {
+		return &Error{Message: "Response does not match this request. Kora may need an update", Status: r.status}
 	}
 	return json.Unmarshal(r.body, out)
 }

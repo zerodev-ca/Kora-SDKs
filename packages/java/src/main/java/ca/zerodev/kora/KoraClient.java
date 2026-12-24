@@ -4,12 +4,14 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
@@ -21,6 +23,8 @@ public class KoraClient {
     private final String apiKey;
     private final String product;
     private final String publicKey;
+    private final boolean device;
+    private final Path folder;
     private final HttpClient http;
     private final Gson gson;
     private final KoraSignature signature;
@@ -35,10 +39,16 @@ public class KoraClient {
     private final KoraListing statuses;
 
     public KoraClient(String url, String apiKey, String product, String publicKey) {
+        this(url, apiKey, product, publicKey, false, Path.of(""));
+    }
+
+    public KoraClient(String url, String apiKey, String product, String publicKey, boolean device, Path folder) {
         this.url = url.replaceAll("/+$", "").replaceAll("/api/v1$", "");
         this.apiKey = apiKey;
         this.product = product;
         this.publicKey = publicKey;
+        this.device = device;
+        this.folder = folder;
         this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
         this.gson = new GsonBuilder().disableHtmlEscaping().create();
         this.signature = new KoraSignature();
@@ -58,6 +68,8 @@ public class KoraClient {
         private String apiKey;
         private String product;
         private String publicKey;
+        private boolean device = false;
+        private Path folder = Path.of("");
 
         public Builder url(String url) {
             this.url = url;
@@ -79,11 +91,21 @@ public class KoraClient {
             return this;
         }
 
+        public Builder device(boolean device) {
+            this.device = device;
+            return this;
+        }
+
+        public Builder folder(Path folder) {
+            this.folder = folder;
+            return this;
+        }
+
         public KoraClient build() {
             if (this.url == null) {
                 throw new IllegalArgumentException("url is required");
             }
-            return new KoraClient(this.url, this.apiKey, this.product, this.publicKey);
+            return new KoraClient(this.url, this.apiKey, this.product, this.publicKey, this.device, this.folder);
         }
     }
 
@@ -164,6 +186,11 @@ public class KoraClient {
     }
 
     private HttpResponse<String> check(String path, Map<String, Object> body) {
+        String nonce = new KoraDevice().random();
+        body.put("nonce", nonce);
+        if (this.device && !body.containsKey("hwid")) {
+            body.put("hwid", this.device());
+        }
         HttpResponse<String> response = this.send("POST", path, body);
         if (response.statusCode() == 429 || response.statusCode() >= 500) {
             throw this.fail(response);
@@ -171,7 +198,19 @@ public class KoraClient {
         if (this.publicKey != null && !this.publicKey.isEmpty() && !this.signature.verify(response.body(), response.headers().firstValue("x-kora-signature").orElse(null), this.publicKey)) {
             throw new KoraException("Response signature verification failed", response.statusCode());
         }
+        JsonObject data = this.parse(response.body());
+        if (this.publicKey != null && !this.publicKey.isEmpty() && !(data.has("nonce") && data.get("nonce").getAsString().equals(nonce))) {
+            throw new KoraException("Response does not match this request. Kora may need an update", response.statusCode());
+        }
         return response;
+    }
+
+    public String device() {
+        return new KoraDevice().id(this.folder);
+    }
+
+    public boolean has(JsonObject license, String addon) {
+        return license.has("addon_codes") && license.getAsJsonArray("addon_codes").contains(new JsonPrimitive(addon));
     }
 
     private Map<String, Object> body(String key, String product, Map<String, Object> fields) {
