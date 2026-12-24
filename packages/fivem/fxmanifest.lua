@@ -3,7 +3,7 @@ game 'gta5'
 
 author 'Zero Development'
 description 'Official FiveM SDK for Kora licensing'
-version '3.2.0'
+version '3.3.0'
 
 server_scripts {
     'server/kora.js'
