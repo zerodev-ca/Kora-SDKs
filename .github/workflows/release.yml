@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: "Package to release (all, node, python, java, fivem, go, dotnet, rust)"
+        description: "Package to release (all, node, python, java, fivem, go, dotnet, rust, or check to publish nothing)"
         required: true
         default: "all"
 
@@ -129,7 +129,20 @@ jobs:
           git push origin "packages/go/$version"
           curl -sf --retry 5 --retry-all-errors "https://proxy.golang.org/github.com/zerodev-ca/!kora-!s!d!ks/packages/go/v3/@v/$version.info"
 
+  check-dotnet:
+    if: inputs.target == 'all' || inputs.target == 'dotnet' || inputs.target == 'check' || github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - run: dotnet run --project packages/dotnet/Kora.Tests
+
   release-dotnet:
+    needs: check-dotnet
     if: inputs.target == 'all' || inputs.target == 'dotnet' || github.event_name == 'release'
     runs-on: ubuntu-latest
     permissions:
