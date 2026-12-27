@@ -31,7 +31,11 @@ jobs:
             echo "Version already published, skipping."
             exit 0
           fi
-          npm stage publish --provenance --access public
+          case "$(node -p 'require("./package.json").version')" in
+            *-*) tag="beta" ;;
+            *) tag="latest" ;;
+          esac
+          npm stage publish --provenance --access public --tag "$tag"
 
   release-python:
     if: inputs.target == 'all' || inputs.target == 'python' || github.event_name == 'release'
@@ -70,7 +74,12 @@ jobs:
           fi
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release view "${{ steps.tag.outputs.tag }}" > /dev/null 2>&1 || gh release create "${{ steps.tag.outputs.tag }}" --target "${{ github.sha }}" --title "${{ steps.tag.outputs.tag }}" --generate-notes
+        run: |
+          case "${{ steps.tag.outputs.tag }}" in
+            *-*) prerelease=true ;;
+            *) prerelease=false ;;
+          esac
+          gh release view "${{ steps.tag.outputs.tag }}" > /dev/null 2>&1 || gh release create "${{ steps.tag.outputs.tag }}" --target "${{ github.sha }}" --title "${{ steps.tag.outputs.tag }}" --generate-notes --prerelease="$prerelease"
 
   release-java:
     needs: github-release
