@@ -59,6 +59,7 @@ _ = Task.Run(async () =>
             ["timestamp"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
         if (mode != "old") answer["nonce"] = mode == "replay" ? "saved" : last["nonce"]!.GetValue<string>();
+        if (last["hwid"] is not null) answer["hwid"] = mode == "relay" ? "other" : last["hwid"]!.GetValue<string>();
         var body = Encoding.UTF8.GetBytes(answer.ToJsonString());
         context.Response.AddHeader("x-kora-signature", Convert.ToBase64String(mode == "forged" ? new byte[64] : Sign(body)));
         context.Response.OutputStream.Write(body);
@@ -76,6 +77,8 @@ await kora.ValidateAsync("TEST", fields: new Dictionary<string, string> { ["hwid
 Check("own hwid wins", last["hwid"]!.GetValue<string>() == "own");
 mode = "replay";
 Check("replayed answer is refused", (await Catch(() => kora.ValidateAsync("TEST"))).StartsWith("Response does not match"));
+mode = "relay";
+Check("answer for another device is refused", (await Catch(() => kora.ValidateAsync("TEST"))).StartsWith("Response was made for another device"));
 mode = "old";
 Check("answer without a nonce is refused", (await Catch(() => kora.ValidateAsync("TEST"))).StartsWith("Response does not match"));
 using var open = new KoraClient("http://127.0.0.1:39110", product: "Test");

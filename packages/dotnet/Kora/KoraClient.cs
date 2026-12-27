@@ -121,6 +121,7 @@ public sealed class KoraClient : IDisposable
         if (status == HttpStatusCode.TooManyRequests || (int)status >= 500) throw Fail(status, text);
         if (!string.IsNullOrEmpty(publicKey) && (signature is null || !Verify(Encoding.UTF8.GetBytes(text), Convert.FromBase64String(signature)))) throw new KoraException("Response signature verification failed", (int)status);
         if (!string.IsNullOrEmpty(publicKey) && (JsonNode.Parse(text)!["nonce"] is not JsonValue answer || answer.GetValue<string>() != nonce)) throw new KoraException("Response does not match this request. Kora may need an update", (int)status);
+        if (!string.IsNullOrEmpty(publicKey) && JsonNode.Parse(text)!["hwid"] is JsonValue bound && (!body.TryGetValue("hwid", out var sent) || !Equals(sent, bound.GetValue<string>()))) throw new KoraException("Response was made for another device", (int)status);
         return JsonSerializer.Deserialize<T>(text, Json)!;
     }
 

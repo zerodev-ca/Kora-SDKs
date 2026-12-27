@@ -192,13 +192,17 @@ func (c *Client) check(ctx context.Context, path string, body map[string]any, ou
 		return err
 	}
 	var answer struct {
-		Nonce string `json:"nonce"`
+		Nonce string  `json:"nonce"`
+		Hwid  *string `json:"hwid"`
 	}
 	if err := json.Unmarshal(r.body, &answer); err != nil {
 		return err
 	}
 	if c.options.PublicKey != "" && answer.Nonce != nonce {
 		return &Error{Message: "Response does not match this request. Kora may need an update", Status: r.status}
+	}
+	if c.options.PublicKey != "" && answer.Hwid != nil && body["hwid"] != *answer.Hwid {
+		return &Error{Message: "Response was made for another device", Status: r.status}
 	}
 	return json.Unmarshal(r.body, out)
 }

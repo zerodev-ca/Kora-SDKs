@@ -57,10 +57,12 @@ class Kora {
 
     async check(config, path, body) {
         const nonce = crypto.randomBytes(16).toString("hex");
-        const reply = await this.send(config, "POST", path, { ...(config.device ? { hwid: this.device() } : {}), ...(config.fields ? config.fields : {}), ...body, nonce });
+        const sent = { ...(config.device ? { hwid: this.device() } : {}), ...(config.fields ? config.fields : {}), ...body, nonce };
+        const reply = await this.send(config, "POST", path, sent);
         if (reply.status === 429 || reply.status >= 500) throw this.fail(reply);
         if (!this.verified(config, reply)) throw Object.assign(new Error("Response signature verification failed"), { status: reply.status });
         if (config.publicKey && reply.data.nonce !== nonce) throw Object.assign(new Error("Response does not match this request. Kora may need an update"), { status: reply.status });
+        if (config.publicKey && reply.data.hwid !== undefined && reply.data.hwid !== sent.hwid) throw Object.assign(new Error("Response was made for another device"), { status: reply.status });
         return reply.data;
     }
 

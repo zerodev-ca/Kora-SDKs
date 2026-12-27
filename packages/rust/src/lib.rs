@@ -20,6 +20,7 @@ pub enum Error {
     Offline(String),
     Device(String),
     Nonce,
+    Relayed,
     Json(String),
 }
 
@@ -32,6 +33,7 @@ impl fmt::Display for Error {
             Error::Offline(message) => write!(formatter, "{message}"),
             Error::Device(message) => write!(formatter, "{message}"),
             Error::Nonce => write!(formatter, "Response does not match this request. Kora may need an update"),
+            Error::Relayed => write!(formatter, "Response was made for another device"),
             Error::Json(message) => write!(formatter, "Kora sent an unexpected answer: {message}"),
         }
     }
@@ -254,6 +256,7 @@ impl Client {
         if self.device && !body.contains_key("hwid") {
             body.insert("hwid".to_string(), json!(self.device_id()?));
         }
+        let hwid = body.get("hwid").cloned();
         let reply = self.send("POST", path, &[], Some(Value::Object(body)))?;
         if reply.status == 429 || reply.status >= 500 {
             return Err(Self::fail(&reply));
@@ -264,6 +267,9 @@ impl Client {
             let answer: Value = serde_json::from_str(&reply.text).map_err(|error| Error::Json(error.to_string()))?;
             if answer["nonce"] != nonce {
                 return Err(Error::Nonce);
+            }
+            if !answer["hwid"].is_null() && hwid.as_ref() != Some(&answer["hwid"]) {
+                return Err(Error::Relayed);
             }
         }
         serde_json::from_str(&reply.text).map_err(|error| Error::Json(error.to_string()))

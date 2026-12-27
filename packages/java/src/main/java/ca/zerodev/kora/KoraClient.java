@@ -202,6 +202,9 @@ public class KoraClient {
         if (this.publicKey != null && !this.publicKey.isEmpty() && !(data.has("nonce") && data.get("nonce").getAsString().equals(nonce))) {
             throw new KoraException("Response does not match this request. Kora may need an update", response.statusCode());
         }
+        if (this.publicKey != null && !this.publicKey.isEmpty() && data.has("hwid") && !data.get("hwid").getAsString().equals(body.get("hwid"))) {
+            throw new KoraException("Response was made for another device", response.statusCode());
+        }
         return response;
     }
 

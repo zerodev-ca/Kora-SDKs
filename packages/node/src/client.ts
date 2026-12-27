@@ -98,12 +98,14 @@ export class Client implements Transport {
 
     private async check(path: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
         const nonce = randomBytes(16).toString("hex");
-        const reply = await this.send("POST", path, { ...(this.options.device === true ? { hwid: this.device() } : {}), ...body, nonce });
+        const sent: Record<string, unknown> = { ...(this.options.device === true ? { hwid: this.device() } : {}), ...body, nonce };
+        const reply = await this.send("POST", path, sent);
         if (reply.status === 429 || reply.status >= 500) this.fail(reply);
         if (this.options.publicKey !== undefined && this.options.publicKey.length > 0 && !this.signature.verify(reply.text, reply.signature, this.options.publicKey)) {
             throw new KoraError("Response signature verification failed", reply.status);
         }
         if (this.options.publicKey !== undefined && this.options.publicKey.length > 0 && reply.data.nonce !== nonce) throw new KoraError("Response does not match this request. Kora may need an update", reply.status);
+        if (this.options.publicKey !== undefined && this.options.publicKey.length > 0 && reply.data.hwid !== undefined && reply.data.hwid !== sent.hwid) throw new KoraError("Response was made for another device", reply.status);
         return reply.data;
     }
 

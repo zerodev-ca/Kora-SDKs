@@ -84,7 +84,8 @@ class Client
     private function check(string $path, array $body): array
     {
         $nonce = bin2hex(random_bytes(16));
-        $reply = $this->send("POST", $path, array_merge($this->device && !isset($body["hwid"]) ? ["hwid" => $this->device()] : [], $body, ["nonce" => $nonce]));
+        $sent = array_merge($this->device && !isset($body["hwid"]) ? ["hwid" => $this->device()] : [], $body, ["nonce" => $nonce]);
+        $reply = $this->send("POST", $path, $sent);
         if ($reply["status"] === 429 || $reply["status"] >= 500) {
             throw $this->fail($reply);
         }
@@ -93,6 +94,9 @@ class Client
         }
         if ($this->publicKey && (!isset($reply["data"]["nonce"]) || $reply["data"]["nonce"] !== $nonce)) {
             throw new KoraException("Response does not match this request. Kora may need an update", $reply["status"]);
+        }
+        if ($this->publicKey && isset($reply["data"]["hwid"]) && (!isset($sent["hwid"]) || $reply["data"]["hwid"] !== $sent["hwid"])) {
+            throw new KoraException("Response was made for another device", $reply["status"]);
         }
         return $reply["data"];
     }

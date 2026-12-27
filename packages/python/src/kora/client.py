@@ -60,7 +60,8 @@ class Client:
 
     def _check(self, path: str, body: Dict[str, Any]) -> Dict[str, Any]:
         nonce = secrets.token_hex(16)
-        response = self._send("POST", path, {**({"hwid": self.device()} if self.use_device else {}), **body, "nonce": nonce})
+        sent = {**({"hwid": self.device()} if self.use_device else {}), **body, "nonce": nonce}
+        response = self._send("POST", path, sent)
         if response.status_code == 429 or response.status_code >= 500:
             self._fail(response)
         if self.public_key and not self.signature.verify(response.text, response.headers.get("x-kora-signature"), self.public_key):
@@ -68,6 +69,8 @@ class Client:
         data = self._data(response)
         if self.public_key and data.get("nonce") != nonce:
             raise KoraError("Response does not match this request. Kora may need an update", response.status_code)
+        if self.public_key and "hwid" in data and data["hwid"] != sent.get("hwid"):
+            raise KoraError("Response was made for another device", response.status_code)
         return data
 
     def device(self) -> str:
