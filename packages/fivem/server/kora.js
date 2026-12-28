@@ -117,9 +117,17 @@ class Kora {
         return reply.data;
     }
 
-    latest(config, product) {
+    async forward(config, id, data) {
+        const reply = await this.send(config, "POST", `/forward/${encodeURIComponent(id)}`, data ? data : {});
+        if (reply.signature !== undefined && !this.verified(config, reply)) throw Object.assign(new Error("Response signature verification failed"), { status: reply.status });
+        if (reply.status >= 400) throw Object.assign(new Error(typeof reply.data.message === "string" ? reply.data.message : typeof reply.data.error === "string" ? reply.data.error : `Kora answered with status ${reply.status}`), { status: reply.status });
+        return reply.data;
+    }
+
+    latest(config, product, channel) {
         const name = product ? product : config.product;
-        return this.call(config, "GET", `/downloads/latest${name ? `?${this.query({ product_name: name })}` : ""}`);
+        const search = this.query({ ...(name ? { product_name: name } : {}), ...(channel ? { channel } : {}) });
+        return this.call(config, "GET", `/downloads/latest${search ? `?${search}` : ""}`);
     }
 
     download(url) {
@@ -147,8 +155,8 @@ class Kora {
         });
     }
 
-    async update(config, path, current, info) {
-        const meta = info ? info : await this.latest(config, config.product);
+    async update(config, path, current, info, channel) {
+        const meta = info ? info : await this.latest(config, config.product, channel);
         if (current && current === meta.version) return { updated: false, version: meta.version, path };
         const algorithm = meta.sha256 ? "sha256" : meta.md5 ? "md5" : null;
         if (!algorithm) throw new Error("Update metadata has no checksum to verify");
@@ -224,8 +232,9 @@ exports("validate", (config, key, callback, product) => kora.reply(kora.validate
 exports("activate", (config, key, callback, product) => kora.reply(kora.activate(config, key, product), (success, data) => callback(success && data.valid === true, data)));
 exports("deactivate", (config, key, callback) => kora.reply(kora.deactivate(config, key), (success, data) => callback(success && data.success === true, data)));
 exports("offline", (config, file, callback) => kora.reply(Promise.resolve().then(() => kora.offline(config, file)), callback));
-exports("latest", (config, callback, product) => kora.reply(kora.latest(config, product), callback));
-exports("update", (config, path, callback, current, info) => kora.reply(kora.update(config, path, current, info), callback));
+exports("forward", (config, id, data, callback) => kora.reply(kora.forward(config, id, data), (success, result) => callback(success && result.ok === true, result)));
+exports("latest", (config, callback, product, channel) => kora.reply(kora.latest(config, product, channel), callback));
+exports("update", (config, path, callback, current, info, channel) => kora.reply(kora.update(config, path, current, info, channel), callback));
 exports("device", () => kora.device());
 exports("has", (license, addon) => kora.has(license, addon));
 exports("licenses", (config, action, args, callback) => kora.reply(kora.resource(config, "licenses", "license", action, args), callback));
