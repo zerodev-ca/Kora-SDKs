@@ -187,15 +187,31 @@ class Client
         return $license;
     }
 
-    public function latest(?string $product = null): array
+    public function forward(string $id, array $data = []): array
     {
-        $name = $product !== null ? $product : $this->product;
-        return $this->call("GET", "/downloads/latest" . ($name !== null ? "?" . http_build_query(["product_name" => $name]) : ""));
+        $reply = $this->send("POST", "/forward/" . rawurlencode($id), $data);
+        if ($this->publicKey && $reply["signature"] !== null && !$this->verify($reply["text"], (string) $reply["signature"])) {
+            throw new KoraException("Response signature verification failed", $reply["status"]);
+        }
+        if ($reply["status"] >= 400) {
+            if (isset($reply["data"]["message"])) {
+                throw new KoraException($reply["data"]["message"], $reply["status"]);
+            }
+            throw $this->fail($reply);
+        }
+        return $reply["data"];
     }
 
-    public function update(string $path, ?string $current = null, ?string $product = null, ?array $info = null): array
+    public function latest(?string $product = null, ?string $channel = null): array
     {
-        $meta = $info !== null ? $info : $this->latest($product);
+        $name = $product !== null ? $product : $this->product;
+        $params = array_merge($name !== null ? ["product_name" => $name] : [], $channel !== null ? ["channel" => $channel] : []);
+        return $this->call("GET", "/downloads/latest" . ($params ? "?" . http_build_query($params) : ""));
+    }
+
+    public function update(string $path, ?string $current = null, ?string $product = null, ?array $info = null, ?string $channel = null): array
+    {
+        $meta = $info !== null ? $info : $this->latest($product, $channel);
         if ($current !== null && $current === $meta["version"]) {
             return ["updated" => false, "version" => $meta["version"], "path" => $path];
         }
