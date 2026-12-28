@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/md5"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -13,9 +16,25 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 )
+
+func secure(raw string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return &Error{Message: fmt.Sprintf("Kora url is not a valid URL: %s", raw)}
+	}
+	host := parsed.Hostname()
+	if parsed.Scheme == "https" {
+		return nil
+	}
+	if parsed.Scheme == "http" && (host == "localhost" || host == "127.0.0.1" || host == "::1") {
+		return nil
+	}
+	return &Error{Message: fmt.Sprintf("Kora url must use https (http is allowed only for localhost): %s", raw)}
+}
 
 type Options struct {
 	URL       string
@@ -84,6 +103,9 @@ type reply struct {
 }
 
 func (c *Client) send(ctx context.Context, method string, path string, body any) (*reply, error) {
+	if err := secure(c.options.URL); err != nil {
+		return nil, err
+	}
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -169,6 +191,9 @@ func (c *Client) verify(r *reply) error {
 }
 
 func (c *Client) check(ctx context.Context, path string, body map[string]any, out any) error {
+	if c.options.PublicKey == "" {
+		return &Error{Message: "A PublicKey is required to verify Kora responses"}
+	}
 	nonce, err := random()
 	if err != nil {
 		return err
@@ -290,6 +315,99 @@ func (c *Client) Offline(file string) (*OfflineLicense, error) {
 		return nil, errors.New("offline license expired")
 	}
 	return &license, nil
+}
+
+func (c *Client) Latest(ctx context.Context, product string) (*UpdateInfo, error) {
+	name := product
+	if name == "" {
+		name = c.options.Product
+	}
+	path := "/downloads/latest"
+	if name != "" {
+		path += "?product_name=" + url.QueryEscape(name)
+	}
+	var info UpdateInfo
+	if err := c.call(ctx, http.MethodGet, path, nil, &info); err != nil {
+		return nil, err
+	}
+	return &info, nil
+}
+
+func (c *Client) Update(ctx context.Context, path string, current string, info *UpdateInfo) (*UpdateResult, error) {
+	meta := info
+	if meta == nil {
+		fetched, err := c.Latest(ctx, "")
+		if err != nil {
+			return nil, err
+		}
+		meta = fetched
+	}
+	if current != "" && current == meta.Version {
+		return &UpdateResult{Updated: false, Version: meta.Version, Path: path}, nil
+	}
+	if err := secure(meta.Download); err != nil {
+		return nil, err
+	}
+	var algorithm, expected string
+	switch {
+	case meta.Sha256 != "":
+		algorithm, expected = "sha256", meta.Sha256
+	case meta.Md5 != "":
+		algorithm, expected = "md5", meta.Md5
+	default:
+		return nil, &Error{Message: "Update metadata has no checksum to verify"}
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, meta.Download, nil)
+	if err != nil {
+		return nil, err
+	}
+	response, err := c.http.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode >= 400 {
+		return nil, &Error{Message: fmt.Sprintf("Downloading the update failed with status %d", response.StatusCode), Status: response.StatusCode}
+	}
+	data, err := io.ReadAll(response.Body)
+	if err != nil {
+		return nil, err
+	}
+	var sum string
+	if algorithm == "sha256" {
+		digest := sha256.Sum256(data)
+		sum = hex.EncodeToString(digest[:])
+	} else {
+		digest := md5.Sum(data)
+		sum = hex.EncodeToString(digest[:])
+	}
+	if !strings.EqualFold(sum, expected) {
+		return nil, &Error{Message: fmt.Sprintf("Update %s checksum did not match", algorithm)}
+	}
+	temp := path + ".kora-new"
+	backup := path + ".kora-old"
+	if err := os.WriteFile(temp, data, 0o644); err != nil {
+		return nil, err
+	}
+	_, statErr := os.Stat(path)
+	had := statErr == nil
+	if had {
+		if err := os.Rename(path, backup); err != nil {
+			os.Remove(temp)
+			return nil, err
+		}
+	}
+	if err := os.Rename(temp, path); err != nil {
+		os.Remove(temp)
+		if had {
+			os.Rename(backup, path)
+		}
+		return nil, err
+	}
+	if had {
+		os.Remove(backup)
+	}
+	return &UpdateResult{Updated: true, Version: meta.Version, Path: path}, nil
 }
 
 func (c *Client) Fields(ctx context.Context) (*CustomerFields, error) {

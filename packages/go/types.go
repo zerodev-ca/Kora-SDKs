@@ -56,6 +56,21 @@ type Page struct {
 	Rows  []map[string]any
 }
 
+type UpdateInfo struct {
+	Version  string `json:"version"`
+	Download string `json:"download"`
+	Sha256   string `json:"sha256"`
+	Md5      string `json:"md5"`
+	Size     int64  `json:"size"`
+	Notes    string `json:"notes"`
+}
+
+type UpdateResult struct {
+	Updated bool
+	Version string
+	Path    string
+}
+
 type CustomerField struct {
 	Key      string   `json:"key"`
 	Label    string   `json:"label"`
