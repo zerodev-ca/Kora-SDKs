@@ -5,17 +5,22 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.Map;
 
 public class KoraClient {
@@ -43,6 +48,7 @@ public class KoraClient {
     }
 
     public KoraClient(String url, String apiKey, String product, String publicKey, boolean device, Path folder) {
+        secure(url);
         this.url = url.replaceAll("/+$", "").replaceAll("/api/v1$", "");
         this.apiKey = apiKey;
         this.product = product;
@@ -151,6 +157,24 @@ public class KoraClient {
         return data;
     }
 
+    private static void secure(String url) {
+        URI uri;
+        try {
+            uri = URI.create(url);
+        } catch (Exception exception) {
+            throw new KoraException("Kora url is not a valid URL: " + url, 0);
+        }
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase();
+        String host = uri.getHost() == null ? "" : uri.getHost();
+        if (scheme.equals("https")) {
+            return;
+        }
+        if (scheme.equals("http") && (host.equals("localhost") || host.equals("127.0.0.1") || host.equals("[::1]") || host.equals("::1"))) {
+            return;
+        }
+        throw new KoraException("Kora url must use https (http is allowed only for localhost): " + url, 0);
+    }
+
     private HttpResponse<String> send(String method, String path, Object body) {
         HttpRequest.Builder builder = HttpRequest.newBuilder()
             .uri(URI.create(this.url + "/api/v1" + path))
@@ -186,6 +210,9 @@ public class KoraClient {
     }
 
     private HttpResponse<String> check(String path, Map<String, Object> body) {
+        if (this.publicKey == null || this.publicKey.isEmpty()) {
+            throw new KoraException("A publicKey is required to verify Kora responses", 0);
+        }
         String nonce = new KoraDevice().random();
         body.put("nonce", nonce);
         if (this.device && !body.containsKey("hwid")) {
@@ -259,6 +286,94 @@ public class KoraClient {
             throw this.fail(response);
         }
         return response.body().trim();
+    }
+
+    public JsonObject latest() {
+        return this.latest(this.product);
+    }
+
+    public JsonObject latest(String product) {
+        String name = product != null ? product : this.product;
+        return this.call("GET", "/downloads/latest" + (name != null ? "?product_name=" + this.encode(name) : ""), null);
+    }
+
+    public JsonObject update(Path target, String current) {
+        return this.update(target, current, null, null);
+    }
+
+    public JsonObject update(Path target, String current, String product, JsonObject info) {
+        JsonObject meta = info != null ? info : this.latest(product);
+        String version = meta.get("version").getAsString();
+        if (current != null && current.equals(version)) {
+            return this.result(false, version, target);
+        }
+        String download = meta.get("download").getAsString();
+        secure(download);
+        String algorithm = this.checksum(meta, "sha256") != null ? "SHA-256" : this.checksum(meta, "md5") != null ? "MD5" : null;
+        if (algorithm == null) {
+            throw new KoraException("Update metadata has no checksum to verify", 0);
+        }
+        String expected = algorithm.equals("SHA-256") ? this.checksum(meta, "sha256") : this.checksum(meta, "md5");
+        byte[] bytes;
+        try {
+            HttpResponse<byte[]> response = this.http.send(HttpRequest.newBuilder().uri(URI.create(download)).timeout(Duration.ofSeconds(15)).GET().build(), HttpResponse.BodyHandlers.ofByteArray());
+            if (response.statusCode() >= 400) {
+                throw new KoraException("Downloading the update failed with status " + response.statusCode(), response.statusCode());
+            }
+            bytes = response.body();
+        } catch (KoraException exception) {
+            throw exception;
+        } catch (Exception exception) {
+            throw new KoraException("Downloading the update failed: " + exception.getMessage(), exception);
+        }
+        String actual;
+        try {
+            actual = HexFormat.of().formatHex(MessageDigest.getInstance(algorithm).digest(bytes));
+        } catch (Exception exception) {
+            throw new KoraException("Update checksum could not be computed: " + exception.getMessage(), exception);
+        }
+        if (!actual.equalsIgnoreCase(expected)) {
+            throw new KoraException("Update " + algorithm + " checksum did not match", 0);
+        }
+        Path temp = target.resolveSibling(target.getFileName() + ".kora-new");
+        Path backup = target.resolveSibling(target.getFileName() + ".kora-old");
+        try {
+            Files.write(temp, bytes);
+            boolean had = Files.exists(target);
+            try {
+                if (had) {
+                    Files.move(target, backup, StandardCopyOption.REPLACE_EXISTING);
+                }
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException move) {
+                Files.deleteIfExists(temp);
+                if (had && !Files.exists(target) && Files.exists(backup)) {
+                    Files.move(backup, target, StandardCopyOption.REPLACE_EXISTING);
+                }
+                throw move;
+            }
+            if (had) {
+                Files.deleteIfExists(backup);
+            }
+        } catch (IOException exception) {
+            throw new KoraException("Applying the update failed: " + exception.getMessage(), exception);
+        }
+        return this.result(true, version, target);
+    }
+
+    private String checksum(JsonObject meta, String field) {
+        if (!meta.has(field) || meta.get(field).isJsonNull() || meta.get(field).getAsString().isEmpty()) {
+            return null;
+        }
+        return meta.get(field).getAsString();
+    }
+
+    private JsonObject result(boolean updated, String version, Path target) {
+        JsonObject result = new JsonObject();
+        result.addProperty("updated", updated);
+        result.addProperty("version", version);
+        result.addProperty("path", target.toString());
+        return result;
     }
 
     public JsonObject offline(String file) {
