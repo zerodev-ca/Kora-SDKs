@@ -136,12 +136,28 @@ class Client:
             raise KoraError("Offline license expired", 0)
         return license
 
-    def latest(self, product: Optional[str] = None) -> Dict[str, Any]:
-        name = product if product is not None else self.product
-        return self.call("GET", "/downloads/latest", params={"product_name": name} if name is not None else None)
+    def forward(self, id: str, data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        response = self._send("POST", f"/forward/{quote(id, safe='')}", data if data is not None else {})
+        signature = response.headers.get("x-kora-signature")
+        if self.public_key and signature and not self.signature.verify(response.text, signature, self.public_key):
+            raise KoraError("Response signature verification failed", response.status_code)
+        if response.status_code >= 400:
+            parsed = self._data(response)
+            message = parsed.get("message")
+            raise KoraError(message if isinstance(message, str) else parsed.get("error") if isinstance(parsed.get("error"), str) else f"Kora answered with status {response.status_code}", response.status_code)
+        return self._data(response)
 
-    def update(self, path: str, current: Optional[str] = None, product: Optional[str] = None, info: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        meta = info if info is not None else self.latest(product)
+    def latest(self, product: Optional[str] = None, channel: Optional[str] = None) -> Dict[str, Any]:
+        name = product if product is not None else self.product
+        params: Dict[str, Any] = {}
+        if name is not None:
+            params["product_name"] = name
+        if channel is not None:
+            params["channel"] = channel
+        return self.call("GET", "/downloads/latest", params=params if params else None)
+
+    def update(self, path: str, current: Optional[str] = None, product: Optional[str] = None, info: Optional[Dict[str, Any]] = None, channel: Optional[str] = None) -> Dict[str, Any]:
+        meta = info if info is not None else self.latest(product, channel)
         if current is not None and current == meta["version"]:
             return {"updated": False, "version": meta["version"], "path": path}
         _secure(meta["download"])
