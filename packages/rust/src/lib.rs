@@ -1,16 +1,56 @@
 mod device;
 
 use std::fmt;
-use std::path::PathBuf;
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use md5::Md5;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().map(|value| value.to_os_string()).unwrap_or_default();
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+fn secure(url: &str) -> Result<(), Error> {
+    let trimmed = url.trim();
+    let scheme_end = match trimmed.find("://") {
+        Some(index) => index,
+        None => return Err(Error::Config(format!("Kora url must use https: {url}"))),
+    };
+    let scheme = trimmed[..scheme_end].to_ascii_lowercase();
+    if scheme == "https" {
+        return Ok(());
+    }
+    if scheme == "http" {
+        let rest = &trimmed[scheme_end + 3..];
+        let host = match rest.strip_prefix('[') {
+            Some(after) => match after.find(']') {
+                Some(end) => &rest[..end + 2],
+                None => rest,
+            },
+            None => rest.split(['/', ':', '?', '#']).next().unwrap_or(""),
+        };
+        if host == "localhost" || host == "127.0.0.1" || host == "[::1]" {
+            return Ok(());
+        }
+    }
+    Err(Error::Config(format!("Kora url must use https (http is allowed only for localhost): {url}")))
+}
 
 #[derive(Debug)]
 pub enum Error {
@@ -22,6 +62,7 @@ pub enum Error {
     Nonce,
     Relayed,
     Json(String),
+    Config(String),
 }
 
 impl fmt::Display for Error {
@@ -35,6 +76,7 @@ impl fmt::Display for Error {
             Error::Nonce => write!(formatter, "Response does not match this request. Kora may need an update"),
             Error::Relayed => write!(formatter, "Response was made for another device"),
             Error::Json(message) => write!(formatter, "Kora sent an unexpected answer: {message}"),
+            Error::Config(message) => write!(formatter, "{message}"),
         }
     }
 }
@@ -70,6 +112,27 @@ pub struct Deactivation {
     pub message: String,
     pub removed: i64,
     pub timestamp: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateInfo {
+    pub version: String,
+    pub download: String,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub md5: Option<String>,
+    #[serde(default)]
+    pub size: Option<i64>,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct UpdateResult {
+    pub updated: bool,
+    pub version: String,
+    pub path: PathBuf,
 }
 
 pub struct Client {
@@ -190,6 +253,7 @@ impl Client {
     }
 
     pub fn send(&self, method: &str, path: &str, query: &[(&str, &str)], body: Option<Value>) -> Result<Reply, Error> {
+        secure(&self.base)?;
         let mut request = self.agent.request(method, &format!("{}/api/v1{}", self.base, path)).set("Accept", "application/json");
         if let Some(key) = &self.api_key {
             request = request.set("Authorization", &format!("Bearer {key}"));
@@ -251,6 +315,9 @@ impl Client {
     }
 
     fn check<T: DeserializeOwned>(&self, path: &str, mut body: Map<String, Value>) -> Result<T, Error> {
+        if self.public_key.is_none() {
+            return Err(Error::Config("A public key is required to verify Kora responses".to_string()));
+        }
         let nonce = device::random()?;
         body.insert("nonce".to_string(), json!(nonce));
         if self.device && !body.contains_key("hwid") {
@@ -328,6 +395,63 @@ impl Client {
             return Err(Error::Offline("Offline license expired".to_string()));
         }
         Ok(license)
+    }
+
+    pub fn latest(&self, product: Option<&str>) -> Result<UpdateInfo, Error> {
+        let name = product.map(str::to_string).or_else(|| self.product.clone());
+        let query: Vec<(&str, &str)> = match &name {
+            Some(value) => vec![("product_name", value.as_str())],
+            None => vec![],
+        };
+        serde_json::from_value(self.call("GET", "/downloads/latest", &query, None)?).map_err(|error| Error::Json(error.to_string()))
+    }
+
+    pub fn update(&self, path: &Path, current: Option<&str>, info: Option<UpdateInfo>) -> Result<UpdateResult, Error> {
+        let meta = match info {
+            Some(value) => value,
+            None => self.latest(None)?,
+        };
+        if matches!(current, Some(version) if version == meta.version) {
+            return Ok(UpdateResult { updated: false, version: meta.version, path: path.to_path_buf() });
+        }
+        secure(&meta.download)?;
+        let (algorithm, expected) = match (&meta.sha256, &meta.md5) {
+            (Some(sum), _) if !sum.is_empty() => ("sha256", sum.clone()),
+            (_, Some(sum)) if !sum.is_empty() => ("md5", sum.clone()),
+            _ => return Err(Error::Config("Update metadata has no checksum to verify".to_string())),
+        };
+        let response = match self.agent.get(&meta.download).call() {
+            Ok(response) => response,
+            Err(ureq::Error::Status(status, _)) => return Err(Error::Status(status, format!("Downloading the update failed with status {status}"))),
+            Err(error) => return Err(Error::Http(error.to_string())),
+        };
+        let mut bytes = Vec::new();
+        response.into_reader().read_to_end(&mut bytes).map_err(|error| Error::Http(error.to_string()))?;
+        let actual = if algorithm == "sha256" { hex(&Sha256::digest(&bytes)) } else { hex(&Md5::digest(&bytes)) };
+        if !actual.eq_ignore_ascii_case(&expected) {
+            return Err(Error::Config(format!("Update {algorithm} checksum did not match")));
+        }
+        let temp = with_suffix(path, ".kora-new");
+        let backup = with_suffix(path, ".kora-old");
+        fs::write(&temp, &bytes).map_err(|error| Error::Http(error.to_string()))?;
+        let had = path.exists();
+        if had {
+            if let Err(error) = fs::rename(path, &backup) {
+                let _ = fs::remove_file(&temp);
+                return Err(Error::Http(error.to_string()));
+            }
+        }
+        if let Err(error) = fs::rename(&temp, path) {
+            let _ = fs::remove_file(&temp);
+            if had {
+                let _ = fs::rename(&backup, path);
+            }
+            return Err(Error::Http(error.to_string()));
+        }
+        if had {
+            let _ = fs::remove_file(&backup);
+        }
+        Ok(UpdateResult { updated: true, version: meta.version, path: path.to_path_buf() })
     }
 
     pub fn merge(&self, customer: &str, duplicate: &str) -> Result<Value, Error> {
