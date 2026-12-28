@@ -1,11 +1,12 @@
 import base64
+import hashlib
 import json
 import os
 import re
 import secrets
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Union
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import requests
 
@@ -15,8 +16,17 @@ from .resource import Listing, Resource, Rules, Whitelists
 from .signature import Signature
 from .types import DeactivationResponse, ValidationResponse
 
+def _secure(url: str) -> None:
+    parsed = urlparse(url)
+    if parsed.scheme == "https":
+        return
+    if parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1", "::1"):
+        return
+    raise KoraError(f"Kora url must use https (http is allowed only for localhost): {url}", 0)
+
 class Client:
     def __init__(self, url: str, api_key: Optional[str] = None, product: Optional[str] = None, public_key: Optional[str] = None, timeout_sec: float = 15.0, device: bool = False, folder: Optional[str] = None):
+        _secure(url)
         self.url = re.sub(r"/api/v1$", "", url.rstrip("/"))
         self.api_key = api_key
         self.product = product
@@ -59,17 +69,19 @@ class Client:
         return self._data(response)
 
     def _check(self, path: str, body: Dict[str, Any]) -> Dict[str, Any]:
+        if not self.public_key:
+            raise KoraError("A public_key is required to verify Kora responses", 0)
         nonce = secrets.token_hex(16)
         sent = {**({"hwid": self.device()} if self.use_device else {}), **body, "nonce": nonce}
         response = self._send("POST", path, sent)
         if response.status_code == 429 or response.status_code >= 500:
             self._fail(response)
-        if self.public_key and not self.signature.verify(response.text, response.headers.get("x-kora-signature"), self.public_key):
+        if not self.signature.verify(response.text, response.headers.get("x-kora-signature"), self.public_key):
             raise KoraError("Response signature verification failed", response.status_code)
         data = self._data(response)
-        if self.public_key and data.get("nonce") != nonce:
+        if data.get("nonce") != nonce:
             raise KoraError("Response does not match this request. Kora may need an update", response.status_code)
-        if self.public_key and "hwid" in data and data["hwid"] != sent.get("hwid"):
+        if "hwid" in data and data["hwid"] != sent.get("hwid"):
             raise KoraError("Response was made for another device", response.status_code)
         return data
 
@@ -123,6 +135,44 @@ class Client:
         if license["expires_at"] is not None and datetime.fromisoformat(license["expires_at"].replace("Z", "+00:00")) < now:
             raise KoraError("Offline license expired", 0)
         return license
+
+    def latest(self, product: Optional[str] = None) -> Dict[str, Any]:
+        name = product if product is not None else self.product
+        return self.call("GET", "/downloads/latest", params={"product_name": name} if name is not None else None)
+
+    def update(self, path: str, current: Optional[str] = None, product: Optional[str] = None, info: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        meta = info if info is not None else self.latest(product)
+        if current is not None and current == meta["version"]:
+            return {"updated": False, "version": meta["version"], "path": path}
+        _secure(meta["download"])
+        algorithm = "sha256" if meta.get("sha256") else "md5" if meta.get("md5") else None
+        if algorithm is None:
+            raise KoraError("Update metadata has no checksum to verify", 0)
+        response = requests.get(meta["download"], timeout=self.timeout_sec)
+        if response.status_code >= 400:
+            raise KoraError(f"Downloading the update failed with status {response.status_code}", response.status_code)
+        content = response.content
+        expected = meta["sha256"] if algorithm == "sha256" else meta["md5"]
+        if hashlib.new(algorithm, content).hexdigest().lower() != expected.lower():
+            raise KoraError(f"Update {algorithm} checksum did not match", 0)
+        temp = f"{path}.kora-new"
+        backup = f"{path}.kora-old"
+        with open(temp, "wb") as handle:
+            handle.write(content)
+        had = os.path.exists(path)
+        try:
+            if had:
+                os.replace(path, backup)
+            os.replace(temp, path)
+        except OSError as error:
+            if os.path.exists(temp):
+                os.remove(temp)
+            if had and not os.path.exists(path) and os.path.exists(backup):
+                os.replace(backup, path)
+            raise KoraError(f"Applying the update failed: {error}", 0)
+        if had and os.path.exists(backup):
+            os.remove(backup)
+        return {"updated": True, "version": meta["version"], "path": path}
 
     def fields(self) -> Dict[str, Any]:
         data = self.call("GET", "/fields")
