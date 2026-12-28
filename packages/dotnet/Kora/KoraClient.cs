@@ -23,6 +23,8 @@ public sealed record ValidationResponse(bool Valid, string Code, string Message,
 
 public sealed record DeactivationResponse(bool Success, string Code, string Message, int Removed, long Timestamp);
 
+public sealed record ForwardResponse(bool Ok, string Id, int Status, JsonNode? Body, long Timestamp);
+
 public sealed class KoraClient : IDisposable
 {
     private static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
@@ -165,6 +167,24 @@ public sealed class KoraClient : IDisposable
         return Check<DeactivationResponse>("licenses/deactivate", body, token);
     }
 
+    public async Task<ForwardResponse> ForwardAsync(string id, object? data = null, CancellationToken token = default)
+    {
+        var (status, text, signature) = await Send(HttpMethod.Post, $"forward/{Uri.EscapeDataString(id)}", data is null ? new JsonObject() : data, token);
+        if (!string.IsNullOrEmpty(publicKey) && signature is not null && !Verify(Encoding.UTF8.GetBytes(text), Convert.FromBase64String(signature))) throw new KoraException("Response signature verification failed", (int)status);
+        if ((int)status >= 400)
+        {
+            try
+            {
+                if (JsonNode.Parse(text) is JsonObject details && details["message"] is JsonValue reason) throw new KoraException(reason.GetValue<string>(), (int)status);
+            }
+            catch (JsonException)
+            {
+            }
+            throw Fail(status, text);
+        }
+        return JsonSerializer.Deserialize<ForwardResponse>(text, Json)!;
+    }
+
     public async Task<string> FileAsync(string id, CancellationToken token = default)
     {
         var (status, text, _) = await Send(HttpMethod.Get, $"licenses/{Uri.EscapeDataString(id)}/file", null, token);
@@ -188,15 +208,16 @@ public sealed class KoraClient : IDisposable
         return license;
     }
 
-    public async Task<JsonObject> LatestAsync(string? product = null, CancellationToken token = default)
+    public async Task<JsonObject> LatestAsync(string? product = null, string? channel = null, CancellationToken token = default)
     {
         var name = product is not null ? product : this.product;
-        return await Call(HttpMethod.Get, name is not null ? $"downloads/latest?product_name={Uri.EscapeDataString(name)}" : "downloads/latest", null, token);
+        var query = string.Join("&", new[] { name is not null ? $"product_name={Uri.EscapeDataString(name)}" : null, channel is not null ? $"channel={Uri.EscapeDataString(channel)}" : null }.Where(part => part is not null));
+        return await Call(HttpMethod.Get, query.Length > 0 ? $"downloads/latest?{query}" : "downloads/latest", null, token);
     }
 
-    public async Task<JsonObject> UpdateAsync(string path, string? current = null, string? product = null, JsonObject? info = null, CancellationToken token = default)
+    public async Task<JsonObject> UpdateAsync(string path, string? current = null, string? product = null, JsonObject? info = null, string? channel = null, CancellationToken token = default)
     {
-        var meta = info is not null ? info : await LatestAsync(product, token);
+        var meta = info is not null ? info : await LatestAsync(product, channel, token);
         var version = meta["version"]!.GetValue<string>();
         if (current is not null && current == version) return Result(false, version, path);
         var download = meta["download"]!.GetValue<string>();
