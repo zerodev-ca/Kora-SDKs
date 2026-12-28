@@ -17,6 +17,7 @@ class Client
 
     public function __construct(string $url, private ?string $apiKey = null, private ?string $product = null, private ?string $publicKey = null, private int $timeout = 15, private bool $device = false, private ?string $folder = null)
     {
+        self::secure($url);
         $this->base = preg_replace("#/api/v1$#", "", rtrim($url, "/"));
         $this->licenses = new Resource($this, "licenses", "licenses", "license");
         $this->products = new Resource($this, "products", "products", "product");
@@ -27,6 +28,20 @@ class Client
         $this->whitelists = new Whitelists($this, "whitelists/groups", "groups", "group");
         $this->validations = new Listing($this, "validations", "validations");
         $this->statuses = new Listing($this, "statuses", "statuses");
+    }
+
+    private static function secure(string $url): void
+    {
+        $parts = parse_url($url);
+        $scheme = isset($parts["scheme"]) ? strtolower($parts["scheme"]) : "";
+        $host = isset($parts["host"]) ? $parts["host"] : "";
+        if ($scheme === "https") {
+            return;
+        }
+        if ($scheme === "http" && in_array($host, ["localhost", "127.0.0.1", "::1", "[::1]"], true)) {
+            return;
+        }
+        throw new KoraException("Kora url must use https (http is allowed only for localhost): {$url}");
     }
 
     private function send(string $method, string $path, ?array $body = null): array
@@ -83,6 +98,9 @@ class Client
 
     private function check(string $path, array $body): array
     {
+        if (!$this->publicKey) {
+            throw new KoraException("A publicKey is required to verify Kora responses");
+        }
         $nonce = bin2hex(random_bytes(16));
         $sent = array_merge($this->device && !isset($body["hwid"]) ? ["hwid" => $this->device()] : [], $body, ["nonce" => $nonce]);
         $reply = $this->send("POST", $path, $sent);
@@ -167,6 +185,60 @@ class Client
             throw new KoraException("Offline license expired");
         }
         return $license;
+    }
+
+    public function latest(?string $product = null): array
+    {
+        $name = $product !== null ? $product : $this->product;
+        return $this->call("GET", "/downloads/latest" . ($name !== null ? "?" . http_build_query(["product_name" => $name]) : ""));
+    }
+
+    public function update(string $path, ?string $current = null, ?string $product = null, ?array $info = null): array
+    {
+        $meta = $info !== null ? $info : $this->latest($product);
+        if ($current !== null && $current === $meta["version"]) {
+            return ["updated" => false, "version" => $meta["version"], "path" => $path];
+        }
+        self::secure($meta["download"]);
+        $algorithm = !empty($meta["sha256"]) ? "sha256" : (!empty($meta["md5"]) ? "md5" : null);
+        if ($algorithm === null) {
+            throw new KoraException("Update metadata has no checksum to verify");
+        }
+        $handle = curl_init($meta["download"]);
+        curl_setopt_array($handle, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => $this->timeout, CURLOPT_FOLLOWLOCATION => true]);
+        $content = curl_exec($handle);
+        if ($content === false) {
+            throw new KoraException("Downloading the update failed: " . curl_error($handle));
+        }
+        $status = curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
+        if ($status >= 400) {
+            throw new KoraException("Downloading the update failed with status {$status}", $status);
+        }
+        $expected = $algorithm === "sha256" ? $meta["sha256"] : $meta["md5"];
+        if (!hash_equals(strtolower($expected), hash($algorithm, $content))) {
+            throw new KoraException("Update {$algorithm} checksum did not match");
+        }
+        $temp = $path . ".kora-new";
+        $backup = $path . ".kora-old";
+        if (file_put_contents($temp, $content) === false) {
+            throw new KoraException("Could not write the downloaded update");
+        }
+        $had = file_exists($path);
+        if ($had && !@rename($path, $backup)) {
+            @unlink($temp);
+            throw new KoraException("Could not set the existing file aside");
+        }
+        if (!@rename($temp, $path)) {
+            @unlink($temp);
+            if ($had) {
+                @rename($backup, $path);
+            }
+            throw new KoraException("Applying the update failed");
+        }
+        if ($had) {
+            @unlink($backup);
+        }
+        return ["updated" => true, "version" => $meta["version"], "path" => $path];
     }
 
     public function fields(): array
