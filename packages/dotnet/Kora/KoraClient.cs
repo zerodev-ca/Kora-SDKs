@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -33,6 +34,7 @@ public sealed class KoraClient : IDisposable
 
     public KoraClient(string url, string? apiKey = null, string? product = null, string? publicKey = null, TimeSpan? timeout = null, bool device = false, string? folder = null)
     {
+        Secure(url);
         var trimmed = url.TrimEnd('/');
         http = new HttpClient { BaseAddress = new Uri((trimmed.EndsWith("/api/v1") ? trimmed : trimmed + "/api/v1") + "/"), Timeout = timeout.HasValue ? timeout.Value : TimeSpan.FromSeconds(15) };
         http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
@@ -69,6 +71,14 @@ public sealed class KoraClient : IDisposable
     public KoraListing Validations { get; }
 
     public KoraListing Statuses { get; }
+
+    private static void Secure(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) throw new KoraException($"Kora url is not a valid URL: {url}");
+        if (uri.Scheme == Uri.UriSchemeHttps) return;
+        if (uri.Scheme == Uri.UriSchemeHttp && (uri.Host == "localhost" || uri.Host == "127.0.0.1" || uri.Host == "::1" || uri.Host == "[::1]")) return;
+        throw new KoraException($"Kora url must use https (http is allowed only for localhost): {url}");
+    }
 
     private async Task<(HttpStatusCode Status, string Text, string? Signature)> Send(HttpMethod method, string path, object? body, CancellationToken token)
     {
@@ -114,6 +124,7 @@ public sealed class KoraClient : IDisposable
 
     private async Task<T> Check<T>(string path, Dictionary<string, object?> body, CancellationToken token)
     {
+        if (string.IsNullOrEmpty(publicKey)) throw new KoraException("A publicKey is required to verify Kora responses");
         var nonce = KoraDevice.Random();
         body["nonce"] = nonce;
         if (device && !body.ContainsKey("hwid")) body["hwid"] = DeviceId();
@@ -176,6 +187,51 @@ public sealed class KoraClient : IDisposable
         if (expires is not null && DateTimeOffset.Parse(expires.GetValue<string>()) < DateTimeOffset.UtcNow) throw new KoraException("Offline license expired");
         return license;
     }
+
+    public async Task<JsonObject> LatestAsync(string? product = null, CancellationToken token = default)
+    {
+        var name = product is not null ? product : this.product;
+        return await Call(HttpMethod.Get, name is not null ? $"downloads/latest?product_name={Uri.EscapeDataString(name)}" : "downloads/latest", null, token);
+    }
+
+    public async Task<JsonObject> UpdateAsync(string path, string? current = null, string? product = null, JsonObject? info = null, CancellationToken token = default)
+    {
+        var meta = info is not null ? info : await LatestAsync(product, token);
+        var version = meta["version"]!.GetValue<string>();
+        if (current is not null && current == version) return Result(false, version, path);
+        var download = meta["download"]!.GetValue<string>();
+        Secure(download);
+        var sha = Checksum(meta, "sha256");
+        var md5 = Checksum(meta, "md5");
+        var algorithm = sha is not null ? "sha256" : md5 is not null ? "md5" : null;
+        if (algorithm is null) throw new KoraException("Update metadata has no checksum to verify");
+        using var response = await http.GetAsync(download, token);
+        if ((int)response.StatusCode >= 400) throw new KoraException($"Downloading the update failed with status {(int)response.StatusCode}", (int)response.StatusCode);
+        var bytes = await response.Content.ReadAsByteArrayAsync(token);
+        var actual = Convert.ToHexString(algorithm == "sha256" ? SHA256.HashData(bytes) : MD5.HashData(bytes));
+        if (!string.Equals(actual, algorithm == "sha256" ? sha : md5, StringComparison.OrdinalIgnoreCase)) throw new KoraException($"Update {algorithm} checksum did not match");
+        var temp = path + ".kora-new";
+        var backup = path + ".kora-old";
+        await File.WriteAllBytesAsync(temp, bytes, token);
+        var had = File.Exists(path);
+        try
+        {
+            if (had) File.Move(path, backup, true);
+            File.Move(temp, path, true);
+        }
+        catch (IOException)
+        {
+            if (File.Exists(temp)) File.Delete(temp);
+            if (had && !File.Exists(path) && File.Exists(backup)) File.Move(backup, path, true);
+            throw new KoraException("Applying the update failed");
+        }
+        if (had && File.Exists(backup)) File.Delete(backup);
+        return Result(true, version, path);
+    }
+
+    private static string? Checksum(JsonObject meta, string field) => meta[field] is JsonValue value && value.TryGetValue<string>(out var text) && text.Length > 0 ? text : null;
+
+    private static JsonObject Result(bool updated, string version, string path) => new() { ["updated"] = updated, ["version"] = version, ["path"] = path };
 
     public async Task<JsonObject> FieldsAsync(CancellationToken token = default)
     {
