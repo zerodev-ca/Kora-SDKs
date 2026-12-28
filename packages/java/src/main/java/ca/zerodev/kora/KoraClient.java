@@ -280,6 +280,21 @@ public class KoraClient {
         return this.gson.fromJson(this.check("/licenses/deactivate", this.body(key, null, fields)).body(), KoraDeactivation.class);
     }
 
+    public JsonObject forward(String id, Object data) {
+        HttpResponse<String> response = this.send("POST", "/forward/" + this.encode(id), data == null ? new JsonObject() : data);
+        if (this.publicKey != null && !this.publicKey.isEmpty() && response.headers().firstValue("x-kora-signature").isPresent() && !this.signature.verify(response.body(), response.headers().firstValue("x-kora-signature").orElse(null), this.publicKey)) {
+            throw new KoraException("Response signature verification failed", response.statusCode());
+        }
+        if (response.statusCode() >= 400) {
+            JsonObject details = this.parse(response.body());
+            if (details.has("message")) {
+                throw new KoraException(details.get("message").getAsString(), response.statusCode());
+            }
+            throw this.fail(response);
+        }
+        return this.parse(response.body());
+    }
+
     public String file(Object id) {
         HttpResponse<String> response = this.send("GET", "/licenses/" + this.encode(id) + "/file", null);
         if (response.statusCode() >= 400) {
@@ -293,16 +308,31 @@ public class KoraClient {
     }
 
     public JsonObject latest(String product) {
+        return this.latest(product, null);
+    }
+
+    public JsonObject latest(String product, String channel) {
         String name = product != null ? product : this.product;
-        return this.call("GET", "/downloads/latest" + (name != null ? "?product_name=" + this.encode(name) : ""), null);
+        StringBuilder query = new StringBuilder();
+        if (name != null) {
+            query.append(query.length() == 0 ? "?" : "&").append("product_name=").append(this.encode(name));
+        }
+        if (channel != null) {
+            query.append(query.length() == 0 ? "?" : "&").append("channel=").append(this.encode(channel));
+        }
+        return this.call("GET", "/downloads/latest" + query, null);
     }
 
     public JsonObject update(Path target, String current) {
-        return this.update(target, current, null, null);
+        return this.update(target, current, null, null, null);
     }
 
     public JsonObject update(Path target, String current, String product, JsonObject info) {
-        JsonObject meta = info != null ? info : this.latest(product);
+        return this.update(target, current, product, info, null);
+    }
+
+    public JsonObject update(Path target, String current, String product, JsonObject info, String channel) {
+        JsonObject meta = info != null ? info : this.latest(product, channel);
         String version = meta.get("version").getAsString();
         if (current != null && current.equals(version)) {
             return this.result(false, version, target);

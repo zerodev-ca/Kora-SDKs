@@ -99,6 +99,7 @@ public class KoraResponse {
     public static class License {
         private String key;
         private String status;
+        private String channel;
         private String expires_at;
         private Product product;
         private Policy policy;
@@ -111,6 +112,10 @@ public class KoraResponse {
 
         public String getStatus() {
             return this.status;
+        }
+
+        public String getChannel() {
+            return this.channel;
         }
 
         public String getExpiresAt() {
