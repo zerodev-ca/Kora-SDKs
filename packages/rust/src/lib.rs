@@ -397,19 +397,39 @@ impl Client {
         Ok(license)
     }
 
-    pub fn latest(&self, product: Option<&str>) -> Result<UpdateInfo, Error> {
+    pub fn forward(&self, id: &str, data: Value) -> Result<Value, Error> {
+        let reply = self.send("POST", &format!("/forward/{id}"), &[], Some(data))?;
+        if self.public_key.is_some() {
+            if let Some(signature) = reply.signature.as_deref() {
+                self.verify(reply.text.as_bytes(), &STANDARD.decode(signature).map_err(|_| Error::Signature)?)?;
+            }
+        }
+        if reply.status >= 400 {
+            let message = serde_json::from_str::<Value>(&reply.text).ok().and_then(|value| value.get("message").and_then(Value::as_str).map(str::to_string));
+            return Err(match message {
+                Some(text) => Error::Status(reply.status, text),
+                None => Self::fail(&reply),
+            });
+        }
+        serde_json::from_str(&reply.text).map_err(|error| Error::Json(error.to_string()))
+    }
+
+    pub fn latest(&self, product: Option<&str>, channel: Option<&str>) -> Result<UpdateInfo, Error> {
         let name = product.map(str::to_string).or_else(|| self.product.clone());
-        let query: Vec<(&str, &str)> = match &name {
-            Some(value) => vec![("product_name", value.as_str())],
-            None => vec![],
-        };
+        let mut query: Vec<(&str, &str)> = Vec::new();
+        if let Some(value) = &name {
+            query.push(("product_name", value.as_str()));
+        }
+        if let Some(value) = channel {
+            query.push(("channel", value));
+        }
         serde_json::from_value(self.call("GET", "/downloads/latest", &query, None)?).map_err(|error| Error::Json(error.to_string()))
     }
 
-    pub fn update(&self, path: &Path, current: Option<&str>, info: Option<UpdateInfo>) -> Result<UpdateResult, Error> {
+    pub fn update(&self, path: &Path, current: Option<&str>, info: Option<UpdateInfo>, channel: Option<&str>) -> Result<UpdateResult, Error> {
         let meta = match info {
             Some(value) => value,
-            None => self.latest(None)?,
+            None => self.latest(None, channel)?,
         };
         if matches!(current, Some(version) if version == meta.version) {
             return Ok(UpdateResult { updated: false, version: meta.version, path: path.to_path_buf() });
