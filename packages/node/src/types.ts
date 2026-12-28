@@ -242,6 +242,7 @@ export interface Page<T> {
 export interface ValidatedLicense {
     key: string;
     status: string;
+    channel: string;
     product: Pick<Product, "id" | "name" | "version" | "min_version" | "active">;
     policy: Pick<Policy, "id" | "name" | "type"> | null;
     customer: Pick<Customer, "id" | "name" | "email" | "discord_id" | "blocked"> | null;
@@ -279,6 +280,7 @@ export interface UpdateInfo {
 
 export interface UpdateOptions {
     product?: string;
+    channel?: string;
     current?: string;
     info?: UpdateInfo;
 }
@@ -287,6 +289,14 @@ export interface UpdateResult {
     updated: boolean;
     version: string;
     path: string;
+}
+
+export interface ForwardResponse<T = unknown> {
+    ok: boolean;
+    id: string;
+    status: number;
+    body: T;
+    timestamp: number;
 }
 
 export interface OfflineLicense {

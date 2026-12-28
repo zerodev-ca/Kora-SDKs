@@ -4,7 +4,7 @@ import { Device } from "./device.js";
 import { KoraError } from "./error.js";
 import { Listing, Resource, query, type Transport } from "./resource.js";
 import { Signature } from "./signature.js";
-import type { Addon, AddonInput, ClientOptions, Customer, CustomerFields, CustomerInput, DeactivationResponse, License, LicenseInput, OfflineLicense, Page, Policy, PolicyInput, Product, ProductInput, Rule, RuleInput, Status, UpdateInfo, UpdateOptions, UpdateResult, ValidatedLicense, ValidationLog, ValidationResponse, WhitelistEntry, WhitelistGroup, WhitelistGroupInput } from "./types.js";
+import type { Addon, AddonInput, ClientOptions, Customer, CustomerFields, CustomerInput, DeactivationResponse, ForwardResponse, License, LicenseInput, OfflineLicense, Page, Policy, PolicyInput, Product, ProductInput, Rule, RuleInput, Status, UpdateInfo, UpdateOptions, UpdateResult, ValidatedLicense, ValidationLog, ValidationResponse, WhitelistEntry, WhitelistGroup, WhitelistGroupInput } from "./types.js";
 
 type Reply = { status: number; text: string; signature: string | null; data: Record<string, unknown> };
 
@@ -149,6 +149,15 @@ export class Client implements Transport {
         return await this.check("/licenses/deactivate", { ...fields, license_key: key }) as unknown as DeactivationResponse;
     }
 
+    async forward<T = unknown>(id: string, data: Record<string, unknown> = {}): Promise<ForwardResponse<T>> {
+        const reply = await this.send("POST", `/forward/${encodeURIComponent(id)}`, data);
+        if (reply.signature !== null && this.options.publicKey !== undefined && this.options.publicKey.length > 0 && !this.signature.verify(reply.text, reply.signature, this.options.publicKey)) {
+            throw new KoraError("Response signature verification failed", reply.status);
+        }
+        if (reply.status >= 400) throw new KoraError(typeof reply.data.message === "string" ? reply.data.message : typeof reply.data.error === "string" ? reply.data.error : `Kora answered with status ${reply.status}`, reply.status);
+        return reply.data as unknown as ForwardResponse<T>;
+    }
+
     async file(id: number | string): Promise<string> {
         const reply = await this.send("GET", `/licenses/${encodeURIComponent(String(id))}/file`);
         if (reply.status >= 400) this.fail(reply);
@@ -167,13 +176,13 @@ export class Client implements Transport {
         return license;
     }
 
-    async latest(product?: string): Promise<UpdateInfo> {
+    async latest(product?: string, channel?: string): Promise<UpdateInfo> {
         const name = product !== undefined ? product : this.options.product;
-        return await this.call<UpdateInfo>("GET", `/downloads/latest${name !== undefined ? query({ product_name: name }) : ""}`);
+        return await this.call<UpdateInfo>("GET", `/downloads/latest${query({ product_name: name, channel })}`);
     }
 
     async update(path: string, options: UpdateOptions = {}): Promise<UpdateResult> {
-        const info = options.info !== undefined ? options.info : await this.latest(options.product);
+        const info = options.info !== undefined ? options.info : await this.latest(options.product, options.channel);
         if (options.current !== undefined && options.current === info.version) return { updated: false, version: info.version, path };
         secure(info.download);
         const algorithm = info.sha256 !== undefined && info.sha256.length > 0 ? "sha256" : info.md5 !== undefined && info.md5.length > 0 ? "md5" : null;
