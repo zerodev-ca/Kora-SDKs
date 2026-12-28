@@ -270,6 +270,35 @@ func (c *Client) Deactivate(ctx context.Context, key string, fields map[string]s
 	return &result, nil
 }
 
+func (c *Client) Forward(ctx context.Context, id string, data any) (*ForwardResponse, error) {
+	if data == nil {
+		data = map[string]any{}
+	}
+	r, err := c.send(ctx, http.MethodPost, "/forward/"+url.PathEscape(id), data)
+	if err != nil {
+		return nil, err
+	}
+	if c.options.PublicKey != "" && r.signature != "" {
+		if err := c.verify(r); err != nil {
+			return nil, err
+		}
+	}
+	if r.status >= 400 {
+		var detail struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(r.body, &detail) == nil && detail.Message != "" {
+			return nil, &Error{Message: detail.Message, Status: r.status}
+		}
+		return nil, c.fail(r)
+	}
+	var result ForwardResponse
+	if err := json.Unmarshal(r.body, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
 func (c *Client) File(ctx context.Context, id string) (string, error) {
 	r, err := c.send(ctx, http.MethodGet, "/licenses/"+url.PathEscape(id)+"/file", nil)
 	if err != nil {
@@ -317,14 +346,21 @@ func (c *Client) Offline(file string) (*OfflineLicense, error) {
 	return &license, nil
 }
 
-func (c *Client) Latest(ctx context.Context, product string) (*UpdateInfo, error) {
+func (c *Client) Latest(ctx context.Context, product string, channel string) (*UpdateInfo, error) {
 	name := product
 	if name == "" {
 		name = c.options.Product
 	}
-	path := "/downloads/latest"
+	values := url.Values{}
 	if name != "" {
-		path += "?product_name=" + url.QueryEscape(name)
+		values.Set("product_name", name)
+	}
+	if channel != "" {
+		values.Set("channel", channel)
+	}
+	path := "/downloads/latest"
+	if encoded := values.Encode(); encoded != "" {
+		path += "?" + encoded
 	}
 	var info UpdateInfo
 	if err := c.call(ctx, http.MethodGet, path, nil, &info); err != nil {
@@ -333,10 +369,10 @@ func (c *Client) Latest(ctx context.Context, product string) (*UpdateInfo, error
 	return &info, nil
 }
 
-func (c *Client) Update(ctx context.Context, path string, current string, info *UpdateInfo) (*UpdateResult, error) {
+func (c *Client) Update(ctx context.Context, path string, current string, info *UpdateInfo, channel string) (*UpdateResult, error) {
 	meta := info
 	if meta == nil {
-		fetched, err := c.Latest(ctx, "")
+		fetched, err := c.Latest(ctx, "", channel)
 		if err != nil {
 			return nil, err
 		}

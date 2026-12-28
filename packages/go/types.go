@@ -1,6 +1,17 @@
 package kora
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
+
+type ForwardResponse struct {
+	Ok        bool            `json:"ok"`
+	ID        string          `json:"id"`
+	Status    int             `json:"status"`
+	Body      json.RawMessage `json:"body"`
+	Timestamp int64           `json:"timestamp"`
+}
 
 type ValidationResponse struct {
 	Valid     bool           `json:"valid"`
