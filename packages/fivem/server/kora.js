@@ -1,14 +1,33 @@
 const crypto = require("crypto");
+const fs = require("fs");
 const http = require("http");
 const https = require("https");
 
 class Kora {
+    secure(url) {
+        let parsed;
+        try {
+            parsed = new URL(String(url));
+        } catch {
+            throw new Error(`Kora url must use https: ${url}`);
+        }
+        if (parsed.protocol === "https:") return;
+        if (parsed.protocol === "http:" && ["localhost", "127.0.0.1", "::1"].includes(parsed.hostname)) return;
+        throw new Error(`Kora url must use https (http is allowed only for localhost): ${url}`);
+    }
+
     endpoint(config, path) {
         return `${String(config.url).replace(/\/+$/, "").replace(/\/api\/v1$/, "")}/api/v1${path}`;
     }
 
     send(config, method, path, body) {
         return new Promise((resolve, reject) => {
+            try {
+                this.secure(config.url);
+            } catch (error) {
+                reject(error);
+                return;
+            }
             const payload = body === undefined ? "" : JSON.stringify(body);
             const target = new URL(this.endpoint(config, path));
             const request = (target.protocol === "https:" ? https : http).request(target, {
@@ -56,6 +75,7 @@ class Kora {
     }
 
     async check(config, path, body) {
+        if (!config.publicKey) throw Object.assign(new Error("A publicKey is required to verify Kora responses"), { status: 0 });
         const nonce = crypto.randomBytes(16).toString("hex");
         const sent = { ...(config.device ? { hwid: this.device() } : {}), ...(config.fields ? config.fields : {}), ...body, nonce };
         const reply = await this.send(config, "POST", path, sent);
@@ -95,6 +115,60 @@ class Kora {
         const reply = await this.send(config, method, path, body);
         if (reply.status >= 400) throw this.fail(reply);
         return reply.data;
+    }
+
+    latest(config, product) {
+        const name = product ? product : config.product;
+        return this.call(config, "GET", `/downloads/latest${name ? `?${this.query({ product_name: name })}` : ""}`);
+    }
+
+    download(url) {
+        return new Promise((resolve, reject) => {
+            let target;
+            try {
+                this.secure(url);
+                target = new URL(url);
+            } catch (error) {
+                reject(error);
+                return;
+            }
+            const request = (target.protocol === "https:" ? https : http).get(target, { timeout: 15000 }, response => {
+                if (response.statusCode >= 400) {
+                    response.resume();
+                    reject(Object.assign(new Error(`Downloading the update failed with status ${response.statusCode}`), { status: response.statusCode }));
+                    return;
+                }
+                const chunks = [];
+                response.on("data", chunk => chunks.push(chunk));
+                response.on("end", () => resolve(Buffer.concat(chunks)));
+            });
+            request.on("error", reject);
+            request.on("timeout", () => request.destroy(new Error("Update download timed out")));
+        });
+    }
+
+    async update(config, path, current, info) {
+        const meta = info ? info : await this.latest(config, config.product);
+        if (current && current === meta.version) return { updated: false, version: meta.version, path };
+        const algorithm = meta.sha256 ? "sha256" : meta.md5 ? "md5" : null;
+        if (!algorithm) throw new Error("Update metadata has no checksum to verify");
+        const bytes = await this.download(meta.download);
+        const expected = algorithm === "sha256" ? meta.sha256 : meta.md5;
+        if (crypto.createHash(algorithm).update(bytes).digest("hex").toLowerCase() !== String(expected).toLowerCase()) throw new Error(`Update ${algorithm} checksum did not match`);
+        const temp = `${path}.kora-new`;
+        const backup = `${path}.kora-old`;
+        fs.writeFileSync(temp, bytes);
+        const had = fs.existsSync(path);
+        try {
+            if (had) fs.renameSync(path, backup);
+            fs.renameSync(temp, path);
+        } catch (error) {
+            if (fs.existsSync(temp)) fs.unlinkSync(temp);
+            if (had && !fs.existsSync(path) && fs.existsSync(backup)) fs.renameSync(backup, path);
+            throw error;
+        }
+        if (had && fs.existsSync(backup)) fs.unlinkSync(backup);
+        return { updated: true, version: meta.version, path };
     }
 
     query(values) {
@@ -150,6 +224,8 @@ exports("validate", (config, key, callback, product) => kora.reply(kora.validate
 exports("activate", (config, key, callback, product) => kora.reply(kora.activate(config, key, product), (success, data) => callback(success && data.valid === true, data)));
 exports("deactivate", (config, key, callback) => kora.reply(kora.deactivate(config, key), (success, data) => callback(success && data.success === true, data)));
 exports("offline", (config, file, callback) => kora.reply(Promise.resolve().then(() => kora.offline(config, file)), callback));
+exports("latest", (config, callback, product) => kora.reply(kora.latest(config, product), callback));
+exports("update", (config, path, callback, current, info) => kora.reply(kora.update(config, path, current, info), callback));
 exports("device", () => kora.device());
 exports("has", (license, addon) => kora.has(license, addon));
 exports("licenses", (config, action, args, callback) => kora.reply(kora.resource(config, "licenses", "license", action, args), callback));
