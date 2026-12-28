@@ -1,11 +1,24 @@
-import { randomBytes } from "crypto";
+import { createHash, randomBytes } from "crypto";
+import { existsSync, renameSync, unlinkSync, writeFileSync } from "fs";
 import { Device } from "./device.js";
 import { KoraError } from "./error.js";
 import { Listing, Resource, query, type Transport } from "./resource.js";
 import { Signature } from "./signature.js";
-import type { Addon, AddonInput, ClientOptions, Customer, CustomerFields, CustomerInput, DeactivationResponse, License, LicenseInput, OfflineLicense, Page, Policy, PolicyInput, Product, ProductInput, Rule, RuleInput, Status, ValidatedLicense, ValidationLog, ValidationResponse, WhitelistEntry, WhitelistGroup, WhitelistGroupInput } from "./types.js";
+import type { Addon, AddonInput, ClientOptions, Customer, CustomerFields, CustomerInput, DeactivationResponse, License, LicenseInput, OfflineLicense, Page, Policy, PolicyInput, Product, ProductInput, Rule, RuleInput, Status, UpdateInfo, UpdateOptions, UpdateResult, ValidatedLicense, ValidationLog, ValidationResponse, WhitelistEntry, WhitelistGroup, WhitelistGroupInput } from "./types.js";
 
 type Reply = { status: number; text: string; signature: string | null; data: Record<string, unknown> };
+
+function secure(url: string): void {
+    let parsed: URL;
+    try {
+        parsed = new URL(url);
+    } catch {
+        throw new KoraError(`Kora url is not a valid URL: ${url}`, 0);
+    }
+    if (parsed.protocol === "https:") return;
+    if (parsed.protocol === "http:" && ["localhost", "127.0.0.1", "::1"].includes(parsed.hostname)) return;
+    throw new KoraError(`Kora url must use https (http is allowed only for localhost): ${url}`, 0);
+}
 
 class Rules extends Resource<Rule, RuleInput> {
     exclude(type: Rule["type"] = "ip"): Promise<Rule> {
@@ -54,6 +67,7 @@ export class Client implements Transport {
     private signature: Signature;
 
     constructor(options: ClientOptions) {
+        secure(options.url);
         this.options = options;
         this.signature = new Signature();
         this.licenses = new Resource(this, "licenses", "licenses", "license");
@@ -97,15 +111,14 @@ export class Client implements Transport {
     }
 
     private async check(path: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+        if (this.options.publicKey === undefined || this.options.publicKey.length === 0) throw new KoraError("A publicKey is required to verify Kora responses", 0);
         const nonce = randomBytes(16).toString("hex");
         const sent: Record<string, unknown> = { ...(this.options.device === true ? { hwid: this.device() } : {}), ...body, nonce };
         const reply = await this.send("POST", path, sent);
         if (reply.status === 429 || reply.status >= 500) this.fail(reply);
-        if (this.options.publicKey !== undefined && this.options.publicKey.length > 0 && !this.signature.verify(reply.text, reply.signature, this.options.publicKey)) {
-            throw new KoraError("Response signature verification failed", reply.status);
-        }
-        if (this.options.publicKey !== undefined && this.options.publicKey.length > 0 && reply.data.nonce !== nonce) throw new KoraError("Response does not match this request. Kora may need an update", reply.status);
-        if (this.options.publicKey !== undefined && this.options.publicKey.length > 0 && reply.data.hwid !== undefined && reply.data.hwid !== sent.hwid) throw new KoraError("Response was made for another device", reply.status);
+        if (!this.signature.verify(reply.text, reply.signature, this.options.publicKey)) throw new KoraError("Response signature verification failed", reply.status);
+        if (reply.data.nonce !== nonce) throw new KoraError("Response does not match this request. Kora may need an update", reply.status);
+        if (reply.data.hwid !== undefined && reply.data.hwid !== sent.hwid) throw new KoraError("Response was made for another device", reply.status);
         return reply.data;
     }
 
@@ -152,6 +165,38 @@ export class Client implements Transport {
         if (Date.parse(license.refresh_after) < Date.now()) throw new KoraError("Offline license needs a refresh", 0);
         if (license.expires_at !== null && Date.parse(license.expires_at) < Date.now()) throw new KoraError("Offline license expired", 0);
         return license;
+    }
+
+    async latest(product?: string): Promise<UpdateInfo> {
+        const name = product !== undefined ? product : this.options.product;
+        return await this.call<UpdateInfo>("GET", `/downloads/latest${name !== undefined ? query({ product_name: name }) : ""}`);
+    }
+
+    async update(path: string, options: UpdateOptions = {}): Promise<UpdateResult> {
+        const info = options.info !== undefined ? options.info : await this.latest(options.product);
+        if (options.current !== undefined && options.current === info.version) return { updated: false, version: info.version, path };
+        secure(info.download);
+        const algorithm = info.sha256 !== undefined && info.sha256.length > 0 ? "sha256" : info.md5 !== undefined && info.md5.length > 0 ? "md5" : null;
+        if (algorithm === null) throw new KoraError("Update metadata has no checksum to verify", 0);
+        const response = await fetch(info.download, { signal: AbortSignal.timeout(this.options.timeoutMs !== undefined ? this.options.timeoutMs : 15000) });
+        if (!response.ok) throw new KoraError(`Downloading the update failed with status ${response.status}`, response.status);
+        const bytes = Buffer.from(await response.arrayBuffer());
+        const expected = (algorithm === "sha256" ? info.sha256 : info.md5) as string;
+        if (createHash(algorithm).update(bytes).digest("hex").toLowerCase() !== expected.toLowerCase()) throw new KoraError(`Update ${algorithm} checksum did not match`, 0);
+        const temp = `${path}.kora-new`;
+        const backup = `${path}.kora-old`;
+        writeFileSync(temp, bytes);
+        const had = existsSync(path);
+        try {
+            if (had) renameSync(path, backup);
+            renameSync(temp, path);
+        } catch (error) {
+            if (existsSync(temp)) unlinkSync(temp);
+            if (had && !existsSync(path) && existsSync(backup)) renameSync(backup, path);
+            throw error instanceof KoraError ? error : new KoraError(`Applying the update failed: ${String(error)}`, 0);
+        }
+        if (had && existsSync(backup)) unlinkSync(backup);
+        return { updated: true, version: info.version, path };
     }
 
     async fields(): Promise<CustomerFields> {

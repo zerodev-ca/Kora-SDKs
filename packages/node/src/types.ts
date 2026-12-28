@@ -268,6 +268,27 @@ export interface DeactivationResponse {
     nonce?: string;
 }
 
+export interface UpdateInfo {
+    version: string;
+    download: string;
+    sha256?: string;
+    md5?: string;
+    size?: number;
+    notes?: string;
+}
+
+export interface UpdateOptions {
+    product?: string;
+    current?: string;
+    info?: UpdateInfo;
+}
+
+export interface UpdateResult {
+    updated: boolean;
+    version: string;
+    path: string;
+}
+
 export interface OfflineLicense {
     key: string;
     license_id: number;
