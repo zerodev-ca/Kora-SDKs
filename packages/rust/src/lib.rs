@@ -20,6 +20,10 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+fn encode(value: &str) -> String {
+    value.bytes().map(|byte| if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) { char::from(byte).to_string() } else { format!("%{byte:02X}") }).collect()
+}
+
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.file_name().map(|value| value.to_os_string()).unwrap_or_default();
     name.push(suffix);
@@ -364,7 +368,7 @@ impl Client {
     }
 
     pub fn file(&self, id: &str) -> Result<String, Error> {
-        let reply = self.send("GET", &format!("/licenses/{id}/file"), &[], None)?;
+        let reply = self.send("GET", &format!("/licenses/{}/file", encode(id)), &[], None)?;
         if reply.status >= 400 {
             return Err(Self::fail(&reply));
         }
@@ -388,7 +392,7 @@ impl Client {
         self.verify(&payload, &signature)?;
         let license: Value = serde_json::from_slice(&payload).map_err(|error| Error::Json(error.to_string()))?;
         let now = Utc::now();
-        if matches!(Self::date(&license, "refresh_after")?, Some(date) if date < now) {
+        if !matches!(Self::date(&license, "refresh_after")?, Some(date) if date >= now) {
             return Err(Error::Offline("Offline license needs a refresh".to_string()));
         }
         if matches!(Self::date(&license, "expires_at")?, Some(date) if date < now) {
@@ -398,7 +402,7 @@ impl Client {
     }
 
     pub fn forward(&self, id: &str, data: Value) -> Result<Value, Error> {
-        let reply = self.send("POST", &format!("/forward/{id}"), &[], Some(data))?;
+        let reply = self.send("POST", &format!("/forward/{}", encode(id)), &[], Some(data))?;
         if self.public_key.is_some() {
             if let Some(signature) = reply.signature.as_deref() {
                 self.verify(reply.text.as_bytes(), &STANDARD.decode(signature).map_err(|_| Error::Signature)?)?;
@@ -456,6 +460,10 @@ impl Client {
         fs::write(&temp, &bytes).map_err(|error| Error::Http(error.to_string()))?;
         let had = path.exists();
         if had {
+            if let Err(error) = fs::metadata(path).and_then(|existing| fs::set_permissions(&temp, existing.permissions())) {
+                let _ = fs::remove_file(&temp);
+                return Err(Error::Http(error.to_string()));
+            }
             if let Err(error) = fs::rename(path, &backup) {
                 let _ = fs::remove_file(&temp);
                 return Err(Error::Http(error.to_string()));
@@ -475,7 +483,7 @@ impl Client {
     }
 
     pub fn merge(&self, customer: &str, duplicate: &str) -> Result<Value, Error> {
-        let data = self.call("POST", &format!("/customers/{customer}/merge"), &[], Some(json!({ "customer_id": duplicate })))?;
+        let data = self.call("POST", &format!("/customers/{}/merge", encode(customer)), &[], Some(json!({ "customer_id": duplicate })))?;
         Ok(data["customer"].clone())
     }
 }
@@ -493,7 +501,7 @@ impl Resource<'_> {
     }
 
     pub fn get(&self, id: &str) -> Result<Value, Error> {
-        self.client.call("GET", &format!("/{}/{}", self.path, id), &[], None)
+        self.client.call("GET", &format!("/{}/{}", self.path, encode(id)), &[], None)
     }
 
     pub fn create(&self, fields: Value) -> Result<Value, Error> {
@@ -501,12 +509,12 @@ impl Resource<'_> {
     }
 
     pub fn update(&self, id: &str, fields: Value) -> Result<Value, Error> {
-        Ok(self.client.call("PATCH", &format!("/{}/{}", self.path, id), &[], Some(fields))?[self.single].clone())
+        Ok(self.client.call("PATCH", &format!("/{}/{}", self.path, encode(id)), &[], Some(fields))?[self.single].clone())
     }
 
     pub fn delete(&self, id: &str, force: bool) -> Result<(), Error> {
         let query: &[(&str, &str)] = if force { &[("force", "true")] } else { &[] };
-        self.client.call("DELETE", &format!("/{}/{}", self.path, id), query, None).map(|_| ())
+        self.client.call("DELETE", &format!("/{}/{}", self.path, encode(id)), query, None).map(|_| ())
     }
 }
 
@@ -530,7 +538,7 @@ impl Whitelists<'_> {
     }
 
     pub fn remove(&self, entry: &str) -> Result<(), Error> {
-        self.0.client.call("DELETE", &format!("/licenses/whitelists/{entry}"), &[], None).map(|_| ())
+        self.0.client.call("DELETE", &format!("/licenses/whitelists/{}", encode(entry)), &[], None).map(|_| ())
     }
 
     pub fn reset(&self, license: &str, group: Option<&str>) -> Result<(), Error> {
