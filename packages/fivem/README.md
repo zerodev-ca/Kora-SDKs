@@ -1,6 +1,6 @@
 # Kora FiveM SDK
 
-Official FiveM (server-side) SDK for Kora licensing. Add the resource and call it through exports.
+Official FiveM (server-side) SDK for Kora licensing. Name the resource folder `kora-fivem`, start it with `ensure kora-fivem` and call it through exports.
 
 ```lua
 local config = {
@@ -10,7 +10,7 @@ local config = {
     device = true,
 }
 
-exports.kora:validate(config, "LICENSE-KEY", function(valid, data)
+exports["kora-fivem"]:validate(config, "LICENSE-KEY", function(valid, data)
     if valid then
         -- allowed
     end
@@ -38,11 +38,11 @@ The download is written to a temp path beside the target, verified, then renamed
 on any failure the temp is removed and the existing file is left intact.
 
 ```lua
-exports.kora:latest(config, function(ok, info)
+exports["kora-fivem"]:latest(config, function(ok, info)
     -- info.version, info.download, info.sha256 ...
 end)
 
-exports.kora:update(config, "resources/[local]/plugin/server.js", function(ok, result)
+exports["kora-fivem"]:update(config, "resources/[local]/plugin/server.js", function(ok, result)
     if ok and result.updated then
         print("updated to " .. result.version)
     end
