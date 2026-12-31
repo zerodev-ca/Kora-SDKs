@@ -425,9 +425,13 @@ func (c *Client) Update(ctx context.Context, path string, current string, info *
 	if err := os.WriteFile(temp, data, 0o644); err != nil {
 		return nil, err
 	}
-	_, statErr := os.Stat(path)
+	existing, statErr := os.Stat(path)
 	had := statErr == nil
 	if had {
+		if err := os.Chmod(temp, existing.Mode().Perm()); err != nil {
+			os.Remove(temp)
+			return nil, err
+		}
 		if err := os.Rename(path, backup); err != nil {
 			os.Remove(temp)
 			return nil, err
