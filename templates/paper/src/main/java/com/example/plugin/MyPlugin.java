@@ -43,6 +43,8 @@ public final class MyPlugin extends JavaPlugin {
         } catch (KoraException exception) {
             if (exception.getStatus() != 0 && exception.getStatus() < 500 && exception.getStatus() != 429) return exception.getMessage();
             return offline(kora, exception.getMessage());
+        } catch (RuntimeException exception) {
+            return "The license check failed: " + exception.getMessage();
         }
     }
 
@@ -51,9 +53,10 @@ public final class MyPlugin extends JavaPlugin {
         if (!Files.exists(file)) return "Could not reach the license server (" + reason + ") and there is no license.lic to fall back on.";
         try {
             JsonObject license = kora.offline(Files.readString(file, StandardCharsets.UTF_8));
+            if (!license.getAsJsonObject("product").get("name").getAsString().equalsIgnoreCase(getConfig().getString("kora.product"))) return "The offline license is for another product.";
             getLogger().warning("License server unreachable, using the offline license for " + license.get("key").getAsString() + ".");
             return null;
-        } catch (KoraException | IOException exception) {
+        } catch (RuntimeException | IOException exception) {
             return "Could not reach the license server and the offline license is not usable: " + exception.getMessage();
         }
     }
