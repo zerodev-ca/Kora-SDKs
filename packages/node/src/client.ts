@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "crypto";
-import { existsSync, renameSync, unlinkSync, writeFileSync } from "fs";
+import { chmodSync, existsSync, renameSync, statSync, unlinkSync, writeFileSync } from "fs";
 import { Device } from "./device.js";
 import { KoraError } from "./error.js";
 import { Listing, Resource, query, type Transport } from "./resource.js";
@@ -171,8 +171,8 @@ export class Client implements Transport {
         const text = Buffer.from(payload, "base64url").toString("utf8");
         if (!this.signature.verify(text, Buffer.from(signature, "base64url").toString("base64"), this.options.publicKey)) throw new KoraError("Offline license signature verification failed", 0);
         const license = JSON.parse(text) as OfflineLicense;
-        if (Date.parse(license.refresh_after) < Date.now()) throw new KoraError("Offline license needs a refresh", 0);
-        if (license.expires_at !== null && Date.parse(license.expires_at) < Date.now()) throw new KoraError("Offline license expired", 0);
+        if (!(Date.parse(license.refresh_after) >= Date.now())) throw new KoraError("Offline license needs a refresh", 0);
+        if (license.expires_at !== null && !(Date.parse(license.expires_at) >= Date.now())) throw new KoraError("Offline license expired", 0);
         return license;
     }
 
@@ -197,6 +197,7 @@ export class Client implements Transport {
         writeFileSync(temp, bytes);
         const had = existsSync(path);
         try {
+            if (had) chmodSync(temp, statSync(path).mode);
             if (had) renameSync(path, backup);
             renameSync(temp, path);
         } catch (error) {
@@ -204,7 +205,11 @@ export class Client implements Transport {
             if (had && !existsSync(path) && existsSync(backup)) renameSync(backup, path);
             throw error instanceof KoraError ? error : new KoraError(`Applying the update failed: ${String(error)}`, 0);
         }
-        if (had && existsSync(backup)) unlinkSync(backup);
+        try {
+            if (had) unlinkSync(backup);
+        } catch {
+            return { updated: true, version: info.version, path };
+        }
         return { updated: true, version: info.version, path };
     }
 
