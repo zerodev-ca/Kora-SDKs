@@ -29,6 +29,7 @@ public sealed class KoraClient : IDisposable
 {
     private static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
     private readonly HttpClient http;
+    private readonly string? apiKey;
     private readonly string? product;
     private readonly string? publicKey;
     private readonly bool device;
@@ -40,7 +41,7 @@ public sealed class KoraClient : IDisposable
         var trimmed = url.TrimEnd('/');
         http = new HttpClient { BaseAddress = new Uri((trimmed.EndsWith("/api/v1") ? trimmed : trimmed + "/api/v1") + "/"), Timeout = timeout.HasValue ? timeout.Value : TimeSpan.FromSeconds(15) };
         http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        if (!string.IsNullOrEmpty(apiKey)) http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+        this.apiKey = apiKey;
         this.product = product;
         this.publicKey = publicKey;
         this.device = device;
@@ -85,6 +86,7 @@ public sealed class KoraClient : IDisposable
     private async Task<(HttpStatusCode Status, string Text, string? Signature)> Send(HttpMethod method, string path, object? body, CancellationToken token)
     {
         using var request = new HttpRequestMessage(method, path.TrimStart('/'));
+        if (!string.IsNullOrEmpty(apiKey)) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
         if (body is not null) request.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
         using var response = await http.SendAsync(request, token);
         return (response.StatusCode, await response.Content.ReadAsStringAsync(token), response.Headers.TryGetValues("x-kora-signature", out var values) ? values.First() : null);
@@ -124,6 +126,18 @@ public sealed class KoraClient : IDisposable
         return verifier.VerifySignature(signature);
     }
 
+    private bool Signed(string text, string? signature)
+    {
+        try
+        {
+            return signature is not null && Verify(Encoding.UTF8.GetBytes(text), Convert.FromBase64String(signature));
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
+
     private async Task<T> Check<T>(string path, Dictionary<string, object?> body, CancellationToken token)
     {
         if (string.IsNullOrEmpty(publicKey)) throw new KoraException("A publicKey is required to verify Kora responses");
@@ -132,7 +146,7 @@ public sealed class KoraClient : IDisposable
         if (device && !body.ContainsKey("hwid")) body["hwid"] = DeviceId();
         var (status, text, signature) = await Send(HttpMethod.Post, path, body, token);
         if (status == HttpStatusCode.TooManyRequests || (int)status >= 500) throw Fail(status, text);
-        if (!string.IsNullOrEmpty(publicKey) && (signature is null || !Verify(Encoding.UTF8.GetBytes(text), Convert.FromBase64String(signature)))) throw new KoraException("Response signature verification failed", (int)status);
+        if (!string.IsNullOrEmpty(publicKey) && !Signed(text, signature)) throw new KoraException("Response signature verification failed", (int)status);
         if (!string.IsNullOrEmpty(publicKey) && (JsonNode.Parse(text)!["nonce"] is not JsonValue answer || answer.GetValue<string>() != nonce)) throw new KoraException("Response does not match this request. Kora may need an update", (int)status);
         if (!string.IsNullOrEmpty(publicKey) && JsonNode.Parse(text)!["hwid"] is JsonValue bound && (!body.TryGetValue("hwid", out var sent) || !Equals(sent, bound.GetValue<string>()))) throw new KoraException("Response was made for another device", (int)status);
         return JsonSerializer.Deserialize<T>(text, Json)!;
@@ -170,7 +184,7 @@ public sealed class KoraClient : IDisposable
     public async Task<ForwardResponse> ForwardAsync(string id, object? data = null, CancellationToken token = default)
     {
         var (status, text, signature) = await Send(HttpMethod.Post, $"forward/{Uri.EscapeDataString(id)}", data is null ? new JsonObject() : data, token);
-        if (!string.IsNullOrEmpty(publicKey) && signature is not null && !Verify(Encoding.UTF8.GetBytes(text), Convert.FromBase64String(signature))) throw new KoraException("Response signature verification failed", (int)status);
+        if (!string.IsNullOrEmpty(publicKey) && signature is not null && !Signed(text, signature)) throw new KoraException("Response signature verification failed", (int)status);
         if ((int)status >= 400)
         {
             try
@@ -195,6 +209,18 @@ public sealed class KoraClient : IDisposable
     private static byte[] Decode(string value) => Convert.FromBase64String(value.Replace('-', '+').Replace('_', '/').PadRight(value.Length + (4 - value.Length % 4) % 4, '='));
 
     public JsonObject Offline(string file)
+    {
+        try
+        {
+            return Read(file);
+        }
+        catch (Exception exception) when (exception is FormatException or JsonException or InvalidOperationException or NullReferenceException)
+        {
+            throw new KoraException("Offline license file is malformed");
+        }
+    }
+
+    private JsonObject Read(string file)
     {
         if (string.IsNullOrEmpty(publicKey)) throw new KoraException("A publicKey is required to read offline licenses");
         var parts = file.Trim().Split('.');
@@ -237,16 +263,24 @@ public sealed class KoraClient : IDisposable
         var had = File.Exists(path);
         try
         {
+            if (had && !OperatingSystem.IsWindows()) File.SetUnixFileMode(temp, File.GetUnixFileMode(path));
             if (had) File.Move(path, backup, true);
             File.Move(temp, path, true);
         }
-        catch (IOException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             if (File.Exists(temp)) File.Delete(temp);
             if (had && !File.Exists(path) && File.Exists(backup)) File.Move(backup, path, true);
             throw new KoraException("Applying the update failed");
         }
-        if (had && File.Exists(backup)) File.Delete(backup);
+        try
+        {
+            File.Delete(backup);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return Result(true, version, path);
+        }
         return Result(true, version, path);
     }
 

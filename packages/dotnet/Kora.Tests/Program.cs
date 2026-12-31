@@ -82,10 +82,12 @@ Check("answer for another device is refused", (await Catch(() => kora.ValidateAs
 mode = "old";
 Check("answer without a nonce is refused", (await Catch(() => kora.ValidateAsync("TEST"))).StartsWith("Response does not match"));
 using var open = new KoraClient("http://127.0.0.1:39110", product: "Test");
-Check("answer without a nonce works without a public key", (await open.ValidateAsync("TEST")).Valid);
+Check("a public key is required", (await Catch(() => open.ValidateAsync("TEST"))).StartsWith("A publicKey is required"));
 mode = "forged";
 Check("forged signature is refused", (await Catch(() => kora.ValidateAsync("TEST"))).StartsWith("Response signature"));
 var payload = Encoding.UTF8.GetBytes(new JsonObject { ["refresh_after"] = DateTimeOffset.UtcNow.AddDays(1).ToString("O"), ["expires_at"] = null, ["addon_codes"] = new JsonArray("premium") }.ToJsonString());
 Check("offline addon is found by ID", KoraClient.Has(kora.Offline($"{Convert.ToBase64String(payload)}.{Convert.ToBase64String(Sign(payload))}"), "premium"));
+var denied = Encoding.UTF8.GetBytes(new JsonObject { ["valid"] = false, ["code"] = "not_found" }.ToJsonString());
+Check("signed answer is refused as an offline license", (await Catch(() => Task.Run(() => kora.Offline($"{Convert.ToBase64String(denied)}.{Convert.ToBase64String(Sign(denied))}")))).Length > 0);
 server.Stop();
 return failed;
