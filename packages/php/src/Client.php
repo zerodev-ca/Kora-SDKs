@@ -53,7 +53,7 @@ class Client
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_TIMEOUT => $this->timeout,
             CURLOPT_HTTPHEADER => array_merge(["Content-Type: application/json", "Accept: application/json"], $this->apiKey ? ["Authorization: Bearer {$this->apiKey}"] : []),
-            CURLOPT_POSTFIELDS => $body === null ? null : json_encode($body),
+            CURLOPT_POSTFIELDS => $body === null ? null : ($body === [] ? "{}" : json_encode($body)),
             CURLOPT_HEADERFUNCTION => function ($curl, string $header) use (&$signature): int {
                 if (stripos($header, "x-kora-signature:") === 0) {
                     $signature = trim(substr($header, 17));
@@ -240,6 +240,9 @@ class Client
             throw new KoraException("Could not write the downloaded update");
         }
         $had = file_exists($path);
+        if ($had) {
+            @chmod($temp, fileperms($path) & 0777);
+        }
         if ($had && !@rename($path, $backup)) {
             @unlink($temp);
             throw new KoraException("Could not set the existing file aside");
