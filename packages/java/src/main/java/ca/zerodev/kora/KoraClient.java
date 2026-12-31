@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFileAttributeView;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
@@ -370,7 +371,11 @@ public class KoraClient {
         try {
             Files.write(temp, bytes);
             boolean had = Files.exists(target);
+            PosixFileAttributeView view = Files.getFileAttributeView(target, PosixFileAttributeView.class);
             try {
+                if (had && view != null) {
+                    Files.setPosixFilePermissions(temp, view.readAttributes().permissions());
+                }
                 if (had) {
                     Files.move(target, backup, StandardCopyOption.REPLACE_EXISTING);
                 }
@@ -382,11 +387,13 @@ public class KoraClient {
                 }
                 throw move;
             }
-            if (had) {
-                Files.deleteIfExists(backup);
-            }
         } catch (IOException exception) {
             throw new KoraException("Applying the update failed: " + exception.getMessage(), exception);
+        }
+        try {
+            Files.deleteIfExists(backup);
+        } catch (IOException exception) {
+            return this.result(true, version, target);
         }
         return this.result(true, version, target);
     }
@@ -407,6 +414,16 @@ public class KoraClient {
     }
 
     public JsonObject offline(String file) {
+        try {
+            return this.read(file);
+        } catch (KoraException exception) {
+            throw exception;
+        } catch (RuntimeException exception) {
+            throw new KoraException("Offline license file is malformed", exception);
+        }
+    }
+
+    private JsonObject read(String file) {
         if (this.publicKey == null || this.publicKey.isEmpty()) {
             throw new KoraException("A publicKey is required to read offline licenses", 0);
         }
