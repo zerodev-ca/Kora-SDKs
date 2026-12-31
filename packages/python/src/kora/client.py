@@ -4,6 +4,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Union
 from urllib.parse import quote, urlparse
@@ -178,6 +179,7 @@ class Client:
         had = os.path.exists(path)
         try:
             if had:
+                shutil.copymode(path, temp)
                 os.replace(path, backup)
             os.replace(temp, path)
         except OSError as error:
@@ -186,8 +188,11 @@ class Client:
             if had and not os.path.exists(path) and os.path.exists(backup):
                 os.replace(backup, path)
             raise KoraError(f"Applying the update failed: {error}", 0)
-        if had and os.path.exists(backup):
-            os.remove(backup)
+        try:
+            if had:
+                os.remove(backup)
+        except OSError:
+            return {"updated": True, "version": meta["version"], "path": path}
         return {"updated": True, "version": meta["version"], "path": path}
 
     def fields(self) -> Dict[str, Any]:
