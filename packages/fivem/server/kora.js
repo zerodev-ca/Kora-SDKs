@@ -37,9 +37,14 @@ class Kora {
             }, response => {
                 const chunks = [];
                 response.on("data", chunk => chunks.push(chunk));
+                response.on("error", reject);
                 response.on("end", () => {
                     const text = Buffer.concat(chunks).toString("utf8");
-                    resolve({ status: response.statusCode, signature: response.headers["x-kora-signature"], text, data: text.startsWith("{") ? JSON.parse(text) : {} });
+                    try {
+                        resolve({ status: response.statusCode, signature: response.headers["x-kora-signature"], text, data: text.startsWith("{") ? JSON.parse(text) : {} });
+                    } catch (error) {
+                        reject(error);
+                    }
                 });
             });
             request.on("error", reject);
@@ -106,8 +111,8 @@ class Kora {
         const text = Buffer.from(payload, "base64url").toString("utf8");
         if (!crypto.verify(null, Buffer.from(text, "utf8"), crypto.createPublicKey(config.publicKey), Buffer.from(signature, "base64url"))) throw new Error("Offline license signature verification failed");
         const license = JSON.parse(text);
-        if (Date.parse(license.refresh_after) < Date.now()) throw new Error("Offline license needs a refresh");
-        if (license.expires_at !== null && Date.parse(license.expires_at) < Date.now()) throw new Error("Offline license expired");
+        if (!(Date.parse(license.refresh_after) >= Date.now())) throw new Error("Offline license needs a refresh");
+        if (license.expires_at !== null && !(Date.parse(license.expires_at) >= Date.now())) throw new Error("Offline license expired");
         return license;
     }
 
@@ -148,6 +153,7 @@ class Kora {
                 }
                 const chunks = [];
                 response.on("data", chunk => chunks.push(chunk));
+                response.on("error", reject);
                 response.on("end", () => resolve(Buffer.concat(chunks)));
             });
             request.on("error", reject);
@@ -168,6 +174,7 @@ class Kora {
         fs.writeFileSync(temp, bytes);
         const had = fs.existsSync(path);
         try {
+            if (had) fs.chmodSync(temp, fs.statSync(path).mode);
             if (had) fs.renameSync(path, backup);
             fs.renameSync(temp, path);
         } catch (error) {
@@ -175,7 +182,11 @@ class Kora {
             if (had && !fs.existsSync(path) && fs.existsSync(backup)) fs.renameSync(backup, path);
             throw error;
         }
-        if (had && fs.existsSync(backup)) fs.unlinkSync(backup);
+        try {
+            if (had) fs.unlinkSync(backup);
+        } catch {
+            return { updated: true, version: meta.version, path };
+        }
         return { updated: true, version: meta.version, path };
     }
 
@@ -222,7 +233,7 @@ class Kora {
     }
 
     reply(promise, callback) {
-        promise.then(data => callback(true, data)).catch(error => callback(false, { message: error.message, status: error.status ? error.status : 0 }));
+        promise.then(data => callback(true, data), error => callback(false, { message: error.message, status: error.status ? error.status : 0 }));
     }
 }
 
