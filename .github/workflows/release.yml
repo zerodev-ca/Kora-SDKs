@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: "Package to release (all, node, python, java, fivem, go, dotnet, rust, or check to publish nothing)"
+        description: "Package to release (all, node, python, go, dotnet, rust, or check to publish nothing)"
         required: true
         default: "all"
 
@@ -55,63 +55,6 @@ jobs:
         with:
           packages-dir: packages/python/dist/
           skip-existing: true
-
-  github-release:
-    if: inputs.target == 'all' || inputs.target == 'java' || inputs.target == 'fivem' || github.event_name == 'release'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    outputs:
-      tag: ${{ steps.tag.outputs.tag }}
-    steps:
-      - uses: actions/checkout@v4
-      - id: tag
-        run: |
-          if [ "${{ github.event_name }}" = "release" ]; then
-            echo "tag=${{ github.event.release.tag_name }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag=v$(node -p 'require("./packages/node/package.json").version')" >> "$GITHUB_OUTPUT"
-          fi
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          case "${{ steps.tag.outputs.tag }}" in
-            *-*) prerelease=true ;;
-            *) prerelease=false ;;
-          esac
-          gh release view "${{ steps.tag.outputs.tag }}" > /dev/null 2>&1 || gh release create "${{ steps.tag.outputs.tag }}" --target "${{ github.sha }}" --title "${{ steps.tag.outputs.tag }}" --generate-notes --prerelease="$prerelease"
-
-  release-java:
-    needs: github-release
-    if: inputs.target == 'all' || inputs.target == 'java' || github.event_name == 'release'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: "temurin"
-          java-version: "17"
-      - run: cd packages/java && mvn clean package
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ needs.github-release.outputs.tag }}" packages/java/target/*.jar --clobber
-
-  release-fivem:
-    needs: github-release
-    if: inputs.target == 'all' || inputs.target == 'fivem' || github.event_name == 'release'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - run: |
-          cd packages
-          zip -r kora-fivem.zip fivem
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ needs.github-release.outputs.tag }}" packages/kora-fivem.zip --clobber
 
   release-go:
     if: inputs.target == 'all' || inputs.target == 'go' || github.event_name == 'release'
